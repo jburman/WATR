@@ -442,7 +442,7 @@ To ensure task creation and updates remain instantaneous and CPU usage stays min
 *   **Plan:** B1 or higher (for SQLite performance and CPU ONNX inference) or a Linux Container plan.
 *   **Configuration:**
     *   `WEBSITE_RUN_FROM_PACKAGE = 1`
-    *   Data Directory: `/home/data` (Linux) or `C:\home\data` (Windows) mapped to a persistent volume if using containers, or just `App_Data` for standard code deploy. Stores both `WATR.db` and cached ONNX model files (`models/all-MiniLM-L6-v2/`).
+    *   Data Directory: Attached Azure Storage share at `/watr` (`Storage:AzureSharePath`, overridable via `Storage__DataPath`), falling back to `/home/data` (Linux) when unmounted, or `App_Data` locally. Stores both `watr.db` and cached ONNX model files (`models/all-MiniLM-L6-v2/`). On first startup with `/watr` attached, an existing SQLite DB in `/home/data` is safely moved (verified via SHA-256 and SQLite readability check) to `/watr` and the legacy file is archived to `/home/data/archive/`.
     *   JWT signing key stored in App Service Configuration or linked to Azure Key Vault.
 
 ### 10.2 Health Check

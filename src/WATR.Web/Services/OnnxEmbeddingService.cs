@@ -29,6 +29,7 @@ public class OnnxEmbeddingService : IOnnxEmbeddingService
     private readonly IHostEnvironment _env;
     private readonly ILogger<OnnxEmbeddingService> _logger;
     private readonly HttpClient _httpClient;
+    private readonly ResolvedStorageSettings? _storageSettings;
     private readonly SemaphoreSlim _initLock = new(1, 1);
 
     private InferenceSession? _session;
@@ -38,11 +39,13 @@ public class OnnxEmbeddingService : IOnnxEmbeddingService
     public OnnxEmbeddingService(
         IHostEnvironment env,
         ILogger<OnnxEmbeddingService> logger,
-        IHttpClientFactory httpClientFactory)
+        IHttpClientFactory httpClientFactory,
+        ResolvedStorageSettings? storageSettings = null)
     {
         _env = env;
         _logger = logger;
         _httpClient = httpClientFactory.CreateClient("ModelDownloader");
+        _storageSettings = storageSettings;
     }
 
     public EmbeddingGeneratorMetadata Metadata { get; } =
@@ -57,7 +60,7 @@ public class OnnxEmbeddingService : IOnnxEmbeddingService
         {
             if (_initialized) return;
 
-            var dataRoot = ResolvePersistentDataRoot(_env.ContentRootPath);
+            var dataRoot = _storageSettings?.DataRoot ?? Path.Combine(_env.ContentRootPath, "App_Data");
             var modelDir = Path.Combine(dataRoot, "models", "all-MiniLM-L6-v2");
             Directory.CreateDirectory(modelDir);
 
@@ -290,21 +293,6 @@ public class OnnxEmbeddingService : IOnnxEmbeddingService
     {
         ArgumentNullException.ThrowIfNull(serviceType);
         return serviceKey is null && serviceType.IsInstanceOfType(this) ? this : null;
-    }
-
-    private static string ResolvePersistentDataRoot(string contentRootPath)
-    {
-        var isAzureAppService =
-            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBSITE_SITE_NAME")) ||
-            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBSITE_INSTANCE_ID"));
-        var homeDir = Environment.GetEnvironmentVariable("HOME");
-
-        if (isAzureAppService && !string.IsNullOrEmpty(homeDir))
-        {
-            return Path.Combine(homeDir, "data");
-        }
-
-        return Path.Combine(contentRootPath, "App_Data");
     }
 
     public void Dispose()

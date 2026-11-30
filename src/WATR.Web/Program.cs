@@ -32,13 +32,18 @@ builder.Services.AddScoped(sp =>
     return new HttpClient { BaseAddress = new Uri(navManager.BaseUri) };
 });
 
-var resolvedConnString = ResolveSqliteConnectionString(
+var storageOptions = builder.Configuration.GetSection(StorageOptions.SectionName).Get<StorageOptions>() ?? new StorageOptions();
+var storageSettings = PersistentStorageService.Resolve(
     builder.Configuration.GetConnectionString("DefaultConnection") ?? "Data Source=App_Data/watr.db",
-    builder.Environment.ContentRootPath);
+    storageOptions,
+    StorageEnvironment.FromCurrentProcess(builder.Environment.ContentRootPath));
+
+builder.Services.AddSingleton(storageOptions);
+builder.Services.AddSingleton(storageSettings);
 
 builder.Services.AddDbContextFactory<WatrDbContext>(options =>
 {
-    options.UseSqlite(resolvedConnString);
+    options.UseSqlite(storageSettings.ConnectionString);
 });
 
 builder.Services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<WatrDbContext>>().CreateDbContext());
@@ -143,31 +148,26 @@ using (var scope = app.Services.CreateScope())
 {
     var services = scope.ServiceProvider;
     var logger = services.GetRequiredService<ILogger<Program>>();
-    var db = services.GetRequiredService<WatrDbContext>();
     
     // Be careful with secrets in prod logs, but SQLite connection string is usually just a file path.
-    logger.LogInformation("Using connection string: {ConnString}", resolvedConnString);
+    logger.LogInformation(
+        "Using persistent data root '{DataRoot}' (AzureShare={UsingAzureShare}) and connection string: {ConnString}",
+        storageSettings.DataRoot,
+        storageSettings.UsingAzureShare,
+        storageSettings.ConnectionString);
 
-    // Ensure directory exists if it's a file path
-    try 
+    // Ensure target storage directory exists and migrate any legacy App Service SQLite DB before opening EF Core.
+    try
     {
-        var csBuilder = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(resolvedConnString);
-        var dataSource = csBuilder.DataSource;
-        if (!string.IsNullOrEmpty(dataSource) && dataSource != ":memory:")
-        {
-            var dir = Path.GetDirectoryName(dataSource);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
-                logger.LogInformation("Creating database directory: {Dir}", dir);
-                Directory.CreateDirectory(dir);
-            }
-        }
+        PersistentStorageService.EnsureDatabaseMigrated(storageSettings, storageOptions, logger);
     }
     catch (Exception ex)
     {
-        logger.LogError(ex, "Error checking database directory.");
+        logger.LogError(ex, "Error preparing persistent storage or migrating SQLite database.");
+        throw;
     }
 
+    var db = services.GetRequiredService<WatrDbContext>();
     try 
     {
         // On Azure App Service Linux, /home is an SMB share which doesn't support WAL mode locking correctly.
@@ -228,41 +228,5 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
-
-static string ResolveSqliteConnectionString(string connectionString, string contentRootPath)
-{
-    var csBuilder = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(connectionString);
-    var dataSource = csBuilder.DataSource;
-    if (string.IsNullOrWhiteSpace(dataSource) || dataSource == ":memory:" || Path.IsPathRooted(dataSource))
-    {
-        return connectionString;
-    }
-
-    var isAzureAppService =
-        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBSITE_SITE_NAME")) ||
-        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBSITE_INSTANCE_ID"));
-    var homeDir = Environment.GetEnvironmentVariable("HOME");
-
-    if (isAzureAppService && !string.IsNullOrEmpty(homeDir))
-    {
-        // Store SQLite DB in $HOME/data (outside /home/site/wwwroot) so ZipDeploy / OneDeploy never wipes it.
-        var persistentDataDir = Path.Combine(homeDir, "data");
-        Directory.CreateDirectory(persistentDataDir);
-
-        var dbFileName = Path.GetFileName(dataSource);
-        var persistentDbPath = Path.Combine(persistentDataDir, dbFileName);
-        var legacyWwwrootDbPath = Path.Combine(contentRootPath, dataSource);
-
-        if (!File.Exists(persistentDbPath) && File.Exists(legacyWwwrootDbPath))
-        {
-            File.Copy(legacyWwwrootDbPath, persistentDbPath, overwrite: false);
-        }
-
-        csBuilder.DataSource = persistentDbPath;
-        return csBuilder.ToString();
-    }
-
-    return connectionString;
-}
 
 public partial class Program { }

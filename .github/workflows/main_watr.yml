@@ -57,3 +57,32 @@ jobs:
           slot-name: 'Production'
           package: ./publish/web
           publish-profile: ${{ secrets.AZUREAPPSERVICE_PUBLISHPROFILE_A89137F6562F4D2ABDB8EDFC17B055D2 }}
+
+      - name: Verify deployment and trigger SQLite storage migration
+        # Hitting /health wakes the newly deployed app container (where both /home/data and the /watr
+        # share drive are mounted), runs the verified SQLite move -> /watr and archives the legacy DB
+        # on App Service storage before EF Core opens the database, and confirms DB connectivity.
+        env:
+          APP_URL: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
+        run: |
+          set -euo pipefail
+          BASE_URL="${APP_URL:-https://watr.azurewebsites.net}"
+          BASE_URL="${BASE_URL%/}"
+          HEALTH_URL="${BASE_URL}/health"
+          echo "Verifying deployment health and storage migration at: ${HEALTH_URL}"
+
+          STATUS="000"
+          BODY=""
+          for attempt in $(seq 1 18); do
+            STATUS=$(curl -sS -o /tmp/health_response.txt -w "%{http_code}" --max-time 20 "${HEALTH_URL}" || echo "000")
+            BODY=$(cat /tmp/health_response.txt 2>/dev/null || true)
+            echo "Attempt ${attempt}/18: HTTP ${STATUS} (${BODY})"
+            if [ "${STATUS}" = "200" ]; then
+              echo "Deployment is healthy and SQLite database is accessible on configured storage."
+              exit 0
+            fi
+            sleep 10
+          done
+
+          echo "::error::Post-deployment health check failed after 18 attempts (last HTTP ${STATUS}: ${BODY})."
+          exit 1

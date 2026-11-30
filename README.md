@@ -413,5 +413,6 @@ dotnet test
 
 `WATR.Web` is designed for single-instance deployment on **Azure App Service**:
 - Configure `Jwt:SigningKey` (minimum 32 characters), `Fido2:ServerDomain`, and `Fido2:Origin` in App Service Environment Variables / Key Vault.
-- Persist `App_Data` (or `/home/data`) to retain both the SQLite database (`WATR.db`) and the downloaded ONNX model files (`models/all-MiniLM-L6-v2/`).
+- Mount an Azure Storage share drive at `/watr` (configured via `Storage:AzureSharePath` in `appsettings.json`, or override explicitly via `Storage__DataPath`) to persist both the SQLite database (`watr.db`) and the downloaded ONNX model files (`models/all-MiniLM-L6-v2/`). If `/watr` is not mounted, the app falls back to `/home/data`.
+- On deployment startup, if `/watr/watr.db` does not yet exist and an existing SQLite database is found on App Service storage (`/home/data/watr.db` or `App_Data/watr.db`), `WATR.Web` copies and verifies it (size, SHA-256, and SQLite readability) onto `/watr` before EF Core opens the database, then archives the old file to `/home/data/archive/watr-<timestamp>.zip` (controlled by `Storage:ArchiveLegacyDatabase`).
 - See [`design.md`](design.md) for complete architectural details, database schema, and operational guidance.
