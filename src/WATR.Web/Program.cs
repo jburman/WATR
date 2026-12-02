@@ -124,6 +124,7 @@ builder.Services.AddFido2(options =>
 builder.Services.AddScoped<PassKeyService>();
 builder.Services.AddScoped<JwtTokenService>();
 builder.Services.AddScoped<DeviceCodeService>();
+builder.Services.AddSingleton<DevicePairingService>();
 builder.Services.AddScoped<TaskService>();
 builder.Services.AddScoped<ProjectService>();
 builder.Services.AddScoped<ProjectContextService>();

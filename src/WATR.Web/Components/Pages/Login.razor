@@ -1,4 +1,5 @@
 @page "/login"
+@using System.Text.Json
 @using WATR.Shared.DTOs
 @using Microsoft.AspNetCore.Authorization
 @using WATR.Web.Components.Layout
@@ -218,6 +219,41 @@
         justify-content: center;
         gap: 6px;
     }
+
+    .helper-link-btn {
+        background: transparent;
+        border: none;
+        color: #f39c12;
+        font-size: 0.85rem;
+        cursor: pointer;
+        padding: 4px;
+        text-align: center;
+        font-family: 'Inter', sans-serif;
+        text-decoration: underline;
+        opacity: 0.9;
+    }
+
+    .helper-link-btn:hover {
+        opacity: 1;
+    }
+
+    .pair-hint {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        padding: 12px 14px;
+        color: #bbb;
+        font-size: 0.85rem;
+        line-height: 1.45;
+    }
+
+    .pair-code-input {
+        text-align: center;
+        letter-spacing: 0.25rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 1.35rem;
+        text-transform: uppercase;
+    }
 </style>
 
 <div class="login-container">
@@ -234,15 +270,16 @@
         </div>
 
         <div class="toggle-container">
-            <button type="button" class="toggle-btn @(isLogin ? "active" : "")" @onclick="SwitchToLogin">Login</button>
-            <button type="button" class="toggle-btn @(!isLogin ? "active" : "")" @onclick="SwitchToSignUp">Sign Up</button>
+            <button type="button" class="toggle-btn @(activeTab == AuthTab.Login ? "active" : "")" @onclick="SwitchToLogin">Login</button>
+            <button type="button" class="toggle-btn @(activeTab == AuthTab.Pair ? "active" : "")" @onclick="SwitchToPair">Pair Device</button>
+            <button type="button" class="toggle-btn @(activeTab == AuthTab.SignUp ? "active" : "")" @onclick="SwitchToSignUp">Sign Up</button>
         </div>
 
-        @if (isLogin)
+        @if (activeTab == AuthTab.Login)
         {
             <div class="input-group">
                 <label class="input-label">Email Address</label>
-                <input @bind="loginEmail" @bind:event="oninput" class="custom-input" placeholder="agent@example.com" />
+                <input @bind="loginEmail" @bind:event="oninput" @onkeyup="HandleLoginKeyUp" class="custom-input" placeholder="agent@example.com" />
             </div>
 
             <button type="button" class="action-btn" @onclick="OnLogin" disabled="@isBusy">
@@ -253,6 +290,32 @@
                 else
                 {
                     <span class="material-icons">fingerprint</span> <span>Continue with Passkey</span>
+                }
+            </button>
+
+            <button type="button" class="helper-link-btn" @onclick="SwitchToPair">
+                Signing in on a new machine? Pair from a signed-in device
+            </button>
+        }
+        else if (activeTab == AuthTab.Pair)
+        {
+            <div class="pair-hint">
+                On a machine where you're already signed in, open <strong>Devices</strong> and click <strong>Generate Pairing Code</strong>, then enter the code below.
+            </div>
+
+            <div class="input-group">
+                <label class="input-label">One-Time Pairing Code</label>
+                <input @bind="pairingCode" @bind:event="oninput" @onkeyup="HandlePairKeyUp" class="custom-input pair-code-input" placeholder="XXXX-XXXX" maxlength="12" />
+            </div>
+
+            <button type="button" class="action-btn" @onclick="OnPairRedeem" disabled="@isBusy">
+                @if (isBusy)
+                {
+                    <span class="material-icons spin">refresh</span> <span>Signing In...</span>
+                }
+                else
+                {
+                    <span class="material-icons">devices</span> <span>Sign In &amp; Pair Device</span>
                 }
             </button>
         }
@@ -300,26 +363,87 @@
 </style>
 
 @code {
-    private bool isLogin = true;
+    private enum AuthTab
+    {
+        Login,
+        Pair,
+        SignUp
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    private AuthTab activeTab = AuthTab.Login;
     private string loginEmail = "";
+    private string pairingCode = "";
     private string regEmail = "";
     private string displayName = "";
     private string error = "";
     private bool isBusy = false;
+    private bool pairCodeApplied = false;
 
     [SupplyParameterFromQuery]
     public string? ReturnUrl { get; set; }
 
+    [SupplyParameterFromQuery(Name = "pairCode")]
+    public string? PairCode { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (!pairCodeApplied && !string.IsNullOrWhiteSpace(PairCode))
+        {
+            pairingCode = PairCode.Trim();
+            activeTab = AuthTab.Pair;
+            pairCodeApplied = true;
+        }
+    }
+
     private void SwitchToLogin()
     {
-        isLogin = true;
+        activeTab = AuthTab.Login;
+        error = "";
+    }
+
+    private void SwitchToPair()
+    {
+        activeTab = AuthTab.Pair;
         error = "";
     }
 
     private void SwitchToSignUp()
     {
-        isLogin = false;
+        activeTab = AuthTab.SignUp;
         error = "";
+    }
+
+    private async Task HandleLoginKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !isBusy)
+        {
+            await OnLogin();
+        }
+    }
+
+    private async Task HandlePairKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !isBusy)
+        {
+            await OnPairRedeem();
+        }
+    }
+
+    private static string ExtractErrorMessage(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Request failed.";
+        try
+        {
+            var errObj = JsonSerializer.Deserialize<ErrorResponse>(raw, JsonOptions);
+            if (errObj != null && !string.IsNullOrWhiteSpace(errObj.Message))
+            {
+                return errObj.Message;
+            }
+        }
+        catch { }
+        return raw;
     }
 
     async Task OnLogin()
@@ -339,11 +463,7 @@
             var optionsResponse = await Http.PostAsJsonAsync("api/auth/passkey/login-options", new LoginOptionsRequest { Email = loginEmail });
             if (!optionsResponse.IsSuccessStatusCode)
             {
-                error = await optionsResponse.Content.ReadAsStringAsync();
-                try {
-                     var errObj = System.Text.Json.JsonSerializer.Deserialize<ErrorResponse>(error);
-                     if (errObj != null && !string.IsNullOrEmpty(errObj.Message)) error = errObj.Message;
-                } catch {}
+                error = ExtractErrorMessage(await optionsResponse.Content.ReadAsStringAsync());
                 return;
             }
 
@@ -385,6 +505,51 @@
         }
     }
 
+    async Task OnPairRedeem()
+    {
+        if (string.IsNullOrWhiteSpace(pairingCode))
+        {
+            error = "Please enter your pairing code.";
+            return;
+        }
+
+        error = "";
+        isBusy = true;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            var payload = JsonSerializer.Serialize(new RedeemPairingCodeRequest { Code = pairingCode.Trim() });
+            var responseJson = await JSRuntime.InvokeAsync<string>("performJsonPost", "api/auth/pairing/redeem", payload);
+            var result = JsonSerializer.Deserialize<RedeemPairingCodeResponse>(responseJson, JsonOptions);
+
+            var queryParams = new List<string> { "enroll=true" };
+            if (!string.IsNullOrWhiteSpace(result?.SuggestedDeviceName))
+            {
+                queryParams.Add($"deviceName={Uri.EscapeDataString(result.SuggestedDeviceName)}");
+            }
+            if (!string.IsNullOrWhiteSpace(ReturnUrl))
+            {
+                queryParams.Add($"returnUrl={Uri.EscapeDataString(ReturnUrl)}");
+            }
+
+            Navigation.NavigateTo($"/account/devices?{string.Join("&", queryParams)}", true);
+        }
+        catch (JSException ex)
+        {
+            error = ex.Message.Split('\n')[0].Trim();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Pair redeem error: {ex.Message}");
+            error = "Failed to redeem pairing code.";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
     async Task OnRegister()
     {
         if (string.IsNullOrWhiteSpace(regEmail) || string.IsNullOrWhiteSpace(displayName))
@@ -404,11 +569,7 @@
             
             if (!optionsResponse.IsSuccessStatusCode)
             {
-                error = await optionsResponse.Content.ReadAsStringAsync();
-                try {
-                     var errObj = System.Text.Json.JsonSerializer.Deserialize<ErrorResponse>(error);
-                     if (errObj != null && !string.IsNullOrEmpty(errObj.Message)) error = errObj.Message;
-                } catch {}
+                error = ExtractErrorMessage(await optionsResponse.Content.ReadAsStringAsync());
                 return;
             }
 
@@ -425,7 +586,7 @@
                 return;
             }
 
-            var regResponse = await Http.PostAsJsonAsync($"api/auth/passkey/register?email={regEmail}&displayName={displayName}", 
+            var regResponse = await Http.PostAsJsonAsync($"api/auth/passkey/register?email={Uri.EscapeDataString(regEmail)}&displayName={Uri.EscapeDataString(displayName)}", 
                 System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(attestationJson));
 
             if (regResponse.IsSuccessStatusCode)
@@ -433,11 +594,11 @@
                 error = "";
                 await JSRuntime.InvokeVoidAsync("alert", "Registration Successful! Switching to Login...");
                 loginEmail = regEmail;
-                isLogin = true;
+                activeTab = AuthTab.Login;
             }
             else
             {
-                error = await regResponse.Content.ReadAsStringAsync();
+                error = ExtractErrorMessage(await regResponse.Content.ReadAsStringAsync());
             }
         }
         catch (Exception ex)

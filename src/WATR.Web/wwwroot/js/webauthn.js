@@ -54,6 +54,7 @@ async function loginPassKey(optionsJson) {
 async function performLogin(url, body) {
     const response = await fetch(url, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json'
         },
@@ -64,6 +65,48 @@ async function performLogin(url, body) {
         // Return error text if possible
         throw new Error(await response.text());
     }
+}
+
+async function performJsonPost(url, body) {
+    const response = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: body
+    });
+
+    const text = await response.text();
+    if (!response.ok) {
+        let message = text;
+        try {
+            const parsed = JSON.parse(text);
+            if (parsed && parsed.message) {
+                message = parsed.message;
+            }
+        } catch { }
+        throw new Error(message || `Request failed (${response.status})`);
+    }
+
+    return text;
+}
+
+async function copyToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textarea);
 }
 
 function coerceToArrayBuffer(thing) {

@@ -1,0 +1,375 @@
+@page "/account/devices"
+@using System.Security.Claims
+@using System.Text.Json
+@using Fido2NetLib
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using WATR.Shared.DTOs
+@using WATR.Web.Services
+@attribute [Authorize]
+@inject PassKeyService PassKeyService
+@inject DevicePairingService DevicePairingService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject IJSRuntime JSRuntime
+@inject NavigationManager Navigation
+@inject NotificationService NotificationService
+@inject DialogService DialogService
+
+<PageTitle>Devices &amp; Passkeys - WATR</PageTitle>
+
+<div class="container py-3" style="max-width: 960px;">
+    <RadzenStack Gap="1.5rem">
+        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween">
+            <RadzenStack Gap="0.25rem">
+                <RadzenText TextStyle="TextStyle.H4" class="rz-m-0">Devices &amp; Passkeys</RadzenText>
+                <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.75;">
+                    Sign into your account from other machines and manage passkeys registered to your account.
+                </RadzenText>
+            </RadzenStack>
+            <RadzenButton Text="Back to Dashboard" Icon="arrow_back" Variant="Variant.Text" Click="@GoToDestination" />
+        </RadzenStack>
+
+        @if (EnrollPrompt)
+        {
+            <RadzenCard class="rz-shadow-6" Style="border: 1px solid rgba(243, 156, 18, 0.5); background: rgba(243, 156, 18, 0.08);">
+                <RadzenStack Gap="1rem">
+                    @if (!justEnrolled)
+                    {
+                        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.75rem">
+                            <RadzenIcon Icon="verified_user" Style="font-size: 2rem; color: #f39c12;" />
+                            <RadzenStack Gap="0.2rem">
+                                <RadzenText TextStyle="TextStyle.H6" class="rz-m-0">You're signed in on this machine!</RadzenText>
+                                <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.85;">
+                                    Register a passkey on this machine now so you can sign in directly next time without needing another device.
+                                </RadzenText>
+                            </RadzenStack>
+                        </RadzenStack>
+
+                        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.End" Gap="0.75rem" Wrap="FlexWrap.Wrap">
+                            <RadzenFormField Text="Device Name (optional)" Style="flex: 1; min-width: 220px;">
+                                <RadzenTextBox @bind-Value="newPassKeyName" Placeholder="e.g. Work Laptop, MacBook Pro" Style="width: 100%;" />
+                            </RadzenFormField>
+                            <RadzenButton Text="Register Passkey on This Machine"
+                                          Icon="fingerprint"
+                                          ButtonStyle="ButtonStyle.Primary"
+                                          Busy="@isRegisteringPassKey"
+                                          Click="@OnAddPassKey" />
+                            <RadzenButton Text="Skip for Now"
+                                          Variant="Variant.Outlined"
+                                          ButtonStyle="ButtonStyle.Light"
+                                          Click="@GoToDestination" />
+                        </RadzenStack>
+                    }
+                    else
+                    {
+                        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween" Wrap="FlexWrap.Wrap" Gap="1rem">
+                            <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.75rem">
+                                <RadzenIcon Icon="check_circle" Style="font-size: 2rem; color: #2ecc71;" />
+                                <RadzenStack Gap="0.2rem">
+                                    <RadzenText TextStyle="TextStyle.H6" class="rz-m-0">Passkey registered for this machine</RadzenText>
+                                    <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.85;">
+                                        Next time, sign in directly with your email and passkey.
+                                    </RadzenText>
+                                </RadzenStack>
+                            </RadzenStack>
+                            <RadzenButton Text="Continue to Dashboard" Icon="arrow_forward" ButtonStyle="ButtonStyle.Success" Click="@GoToDestination" />
+                        </RadzenStack>
+                    }
+                </RadzenStack>
+            </RadzenCard>
+        }
+
+        <RadzenCard class="rz-shadow-4">
+            <RadzenStack Gap="1rem">
+                <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.5rem">
+                    <RadzenIcon Icon="devices" />
+                    <RadzenText TextStyle="TextStyle.H5" class="rz-m-0">Sign In on Another Machine</RadzenText>
+                </RadzenStack>
+
+                <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.8;">
+                    Generate a single-use pairing code or link valid for 10 minutes. Open it on your other machine to sign into your account and enroll a local passkey.
+                </RadzenText>
+
+                <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.End" Gap="0.75rem" Wrap="FlexWrap.Wrap">
+                    <RadzenFormField Text="New Device Label (optional)" Style="flex: 1; min-width: 220px;">
+                        <RadzenTextBox @bind-Value="pairingDeviceLabel" Placeholder="e.g. Home Desktop, Linux Dev Box" Style="width: 100%;" />
+                    </RadzenFormField>
+                    <RadzenButton Text="Generate Pairing Code"
+                                  Icon="vpn_key"
+                                  ButtonStyle="ButtonStyle.Primary"
+                                  Click="@OnGeneratePairingCode" />
+                </RadzenStack>
+
+                @if (latestPairing != null)
+                {
+                    <div class="rz-p-4" style="background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 12px;">
+                        <RadzenStack Gap="0.75rem">
+                            <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween" Wrap="FlexWrap.Wrap" Gap="0.5rem">
+                                <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-m-0" Style="opacity: 0.8;">
+                                    One-Time Pairing Code @(string.IsNullOrWhiteSpace(latestPairing.DeviceLabel) ? "" : $"— {latestPairing.DeviceLabel}")
+                                </RadzenText>
+                                <RadzenText TextStyle="TextStyle.Caption" Style="opacity: 0.75;">
+                                    Expires @latestPairing.ExpiresAt.ToLocalTime().ToString("t") • Single use
+                                </RadzenText>
+                            </RadzenStack>
+
+                            <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="1rem" Wrap="FlexWrap.Wrap">
+                                <div style="font-size: 2rem; font-weight: 700; letter-spacing: 0.3rem; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: #f39c12;">
+                                    @latestPairing.Code
+                                </div>
+                                <RadzenButton Text="Copy Code" Icon="content_copy" Size="ButtonSize.Small" Variant="Variant.Outlined" Click="@(() => CopyText(latestPairing.Code, "Pairing code"))" />
+                                <RadzenButton Text="Copy Pairing Link" Icon="link" Size="ButtonSize.Small" Variant="Variant.Outlined" Click="@(() => CopyText(GetPairingUrl(latestPairing.Code), "Pairing link"))" />
+                            </RadzenStack>
+
+                            <RadzenText TextStyle="TextStyle.Caption" Style="opacity: 0.7; word-break: break-all;">
+                                Direct link: @GetPairingUrl(latestPairing.Code)
+                            </RadzenText>
+                        </RadzenStack>
+                    </div>
+                }
+
+                @if (activePairings.Any())
+                {
+                    <RadzenStack Gap="0.5rem" class="rz-mt-2">
+                        <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-m-0" Style="opacity: 0.8;">Active Pending Pairing Codes</RadzenText>
+                        <RadzenDataGrid Data="@activePairings" TItem="ActivePairingCodeDto" Density="Density.Compact">
+                            <Columns>
+                                <RadzenDataGridColumn TItem="ActivePairingCodeDto" Property="DeviceLabel" Title="Device Label">
+                                    <Template Context="item">
+                                        @(string.IsNullOrWhiteSpace(item.DeviceLabel) ? "Unlabeled device" : item.DeviceLabel)
+                                    </Template>
+                                </RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="ActivePairingCodeDto" Property="CreatedAt" Title="Created" Width="180px">
+                                    <Template Context="item">@item.CreatedAt.ToLocalTime().ToString("g")</Template>
+                                </RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="ActivePairingCodeDto" Property="ExpiresAt" Title="Expires" Width="180px">
+                                    <Template Context="item">@item.ExpiresAt.ToLocalTime().ToString("t")</Template>
+                                </RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="ActivePairingCodeDto" Title="Actions" Width="110px" Sortable="false">
+                                    <Template Context="item">
+                                        <RadzenButton Text="Revoke" Size="ButtonSize.ExtraSmall" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Click="@(() => OnRevokePairing(item.Id))" />
+                                    </Template>
+                                </RadzenDataGridColumn>
+                            </Columns>
+                        </RadzenDataGrid>
+                    </RadzenStack>
+                }
+            </RadzenStack>
+        </RadzenCard>
+
+        <RadzenCard class="rz-shadow-4">
+            <RadzenStack Gap="1rem">
+                <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.5rem">
+                    <RadzenIcon Icon="fingerprint" />
+                    <RadzenText TextStyle="TextStyle.H5" class="rz-m-0">Registered Passkeys</RadzenText>
+                </RadzenStack>
+
+                <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.8;">
+                    Each machine or security key you enroll has its own passkey. Add a passkey on this machine or remove passkeys you no longer use.
+                </RadzenText>
+
+                @if (!EnrollPrompt)
+                {
+                    <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.End" Gap="0.75rem" Wrap="FlexWrap.Wrap">
+                        <RadzenFormField Text="Passkey Name (optional)" Style="flex: 1; min-width: 220px;">
+                            <RadzenTextBox @bind-Value="newPassKeyName" Placeholder="e.g. Work Laptop, YubiKey" Style="width: 100%;" />
+                        </RadzenFormField>
+                        <RadzenButton Text="Add Passkey on This Machine"
+                                      Icon="add"
+                                      ButtonStyle="ButtonStyle.Secondary"
+                                      Busy="@isRegisteringPassKey"
+                                      Click="@OnAddPassKey" />
+                    </RadzenStack>
+                }
+
+                <RadzenDataGrid Data="@passKeys" TItem="PassKeyDto" EmptyText="No passkeys registered yet.">
+                    <Columns>
+                        <RadzenDataGridColumn TItem="PassKeyDto" Property="Name" Title="Passkey Name" />
+                        <RadzenDataGridColumn TItem="PassKeyDto" Property="CreatedAt" Title="Added" Width="190px">
+                            <Template Context="pk">
+                                @(pk.CreatedAt == default ? "—" : pk.CreatedAt.ToLocalTime().ToString("g"))
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="PassKeyDto" Property="LastUsedAt" Title="Last Used" Width="190px">
+                            <Template Context="pk">
+                                @(pk.LastUsedAt.HasValue ? pk.LastUsedAt.Value.ToLocalTime().ToString("g") : "Never")
+                            </Template>
+                        </RadzenDataGridColumn>
+                        <RadzenDataGridColumn TItem="PassKeyDto" Title="Actions" Width="120px" Sortable="false">
+                            <Template Context="pk">
+                                <RadzenButton Icon="delete"
+                                              Text="Remove"
+                                              Size="ButtonSize.ExtraSmall"
+                                              ButtonStyle="ButtonStyle.Danger"
+                                              Variant="Variant.Text"
+                                              Disabled="@(passKeys.Count <= 1)"
+                                              title="@(passKeys.Count <= 1 ? "Add another passkey before removing your only one." : "Remove this passkey")"
+                                              Click="@(() => OnDeletePassKey(pk))" />
+                            </Template>
+                        </RadzenDataGridColumn>
+                    </Columns>
+                </RadzenDataGrid>
+            </RadzenStack>
+        </RadzenCard>
+    </RadzenStack>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "enroll")]
+    public bool EnrollPrompt { get; set; }
+
+    [SupplyParameterFromQuery(Name = "deviceName")]
+    public string? InitialDeviceName { get; set; }
+
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    public string? ReturnUrl { get; set; }
+
+    private Guid currentUserId;
+    private List<PassKeyDto> passKeys = new();
+    private List<ActivePairingCodeDto> activePairings = new();
+    private PairingCodeDto? latestPairing;
+
+    private string pairingDeviceLabel = "";
+    private string newPassKeyName = "";
+    private bool isRegisteringPassKey = false;
+    private bool justEnrolled = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var userIdClaim = authState.User.FindFirst(ClaimTypes.NameIdentifier);
+        if (userIdClaim == null || !Guid.TryParse(userIdClaim.Value, out currentUserId))
+        {
+            Navigation.NavigateTo("/login", true);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(InitialDeviceName))
+        {
+            newPassKeyName = InitialDeviceName.Trim();
+        }
+
+        await ReloadDataAsync();
+    }
+
+    private async Task ReloadDataAsync()
+    {
+        passKeys = await PassKeyService.GetUserPassKeysAsync(currentUserId);
+        activePairings = DevicePairingService.GetActivePairingCodes(currentUserId);
+    }
+
+    private void OnGeneratePairingCode()
+    {
+        latestPairing = DevicePairingService.CreatePairingCode(currentUserId, pairingDeviceLabel);
+        pairingDeviceLabel = "";
+        activePairings = DevicePairingService.GetActivePairingCodes(currentUserId);
+        NotificationService.Notify(NotificationSeverity.Success, "Pairing Code Created", "Valid for 10 minutes and single-use.");
+    }
+
+    private void OnRevokePairing(Guid pairingId)
+    {
+        if (DevicePairingService.RevokePairingCode(currentUserId, pairingId))
+        {
+            if (latestPairing?.Id == pairingId)
+            {
+                latestPairing = null;
+            }
+            activePairings = DevicePairingService.GetActivePairingCodes(currentUserId);
+            NotificationService.Notify(NotificationSeverity.Info, "Revoked", "Pairing code has been revoked.");
+        }
+    }
+
+    private async Task OnAddPassKey()
+    {
+        isRegisteringPassKey = true;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            var options = await PassKeyService.MakeAddCredentialOptionsAsync(currentUserId);
+            string attestationJson;
+            try
+            {
+                attestationJson = await JSRuntime.InvokeAsync<string>("registerPassKey", options.ToJson());
+            }
+            catch (Exception)
+            {
+                NotificationService.Notify(NotificationSeverity.Warning, "Cancelled", "Passkey registration was cancelled or timed out.");
+                return;
+            }
+
+            var attestation = JsonSerializer.Deserialize<AuthenticatorAttestationRawResponse>(attestationJson);
+            if (attestation == null)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "Error", "Invalid passkey response from browser.");
+                return;
+            }
+
+            var added = await PassKeyService.AddPassKeyAsync(currentUserId, attestation, options, newPassKeyName);
+            newPassKeyName = "";
+            justEnrolled = true;
+            await ReloadDataAsync();
+            NotificationService.Notify(NotificationSeverity.Success, "Passkey Added", $"Registered '{added.Name}' for this machine.");
+        }
+        catch (Exception ex)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Registration Failed", ex.Message);
+        }
+        finally
+        {
+            isRegisteringPassKey = false;
+        }
+    }
+
+    private async Task OnDeletePassKey(PassKeyDto passKey)
+    {
+        var confirmed = await DialogService.Confirm(
+            $"Remove passkey '{passKey.Name}'? That machine will no longer be able to sign in with it.",
+            "Remove Passkey",
+            new ConfirmOptions { OkButtonText = "Remove", CancelButtonText = "Cancel" });
+
+        if (confirmed != true) return;
+
+        var result = await PassKeyService.DeletePassKeyAsync(currentUserId, passKey.Id);
+        if (result == DeletePassKeyResult.Deleted)
+        {
+            await ReloadDataAsync();
+            NotificationService.Notify(NotificationSeverity.Success, "Removed", $"Passkey '{passKey.Name}' removed.");
+        }
+        else if (result == DeletePassKeyResult.LastPassKeyNotAllowed)
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Cannot Remove", "You cannot remove your only passkey.");
+        }
+        else
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Not Found", "Passkey was not found.");
+        }
+    }
+
+    private string GetPairingUrl(string code)
+    {
+        var baseUri = Navigation.BaseUri.TrimEnd('/');
+        return $"{baseUri}/login?pairCode={Uri.EscapeDataString(code)}";
+    }
+
+    private async Task CopyText(string value, string label)
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("copyToClipboard", value);
+            NotificationService.Notify(NotificationSeverity.Success, "Copied", $"{label} copied to clipboard.");
+        }
+        catch
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Copy Failed", $"Could not copy {label.ToLowerInvariant()}.");
+        }
+    }
+
+    private void GoToDestination()
+    {
+        var target = !string.IsNullOrWhiteSpace(ReturnUrl) && ReturnUrl.StartsWith("/") && !ReturnUrl.StartsWith("//")
+            ? ReturnUrl
+            : "/";
+        Navigation.NavigateTo(target);
+    }
+}

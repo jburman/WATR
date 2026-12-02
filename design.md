@@ -95,6 +95,9 @@ The database uses SQLite. IDs for Tasks are **UUID v7** (Time-sortable).
 | `PublicKey` | `BLOB` | FIDO2 Public Key |
 | `SignatureCounter` | `INTEGER` | Security counter |
 | `AaGuid` | `Guid` | Authenticator Attestation GUID |
+| `Name` | `TEXT` | Friendly device/passkey label (e.g., `"Work Laptop"`) |
+| `CreatedAt` | `DATETIME` | UTC timestamp when passkey was registered |
+| `LastUsedAt` | `DATETIME` | UTC, Nullable. Updated on successful login |
 
 #### **Projects**
 | Column | Type | Notes |
@@ -159,8 +162,13 @@ Notes are comments left by any project participant (human or agent) on a task. T
 ### 4.1 Web Authentication (Passkeys)
 *   **Library:** `fido2-net-lib`
 *   **Flow:**
-    1.  **Registration:** User enters email -> Server generates challenge -> Browser prompts for Passkey creation -> Server verifies & stores public key.
+    1.  **Registration:** User enters email -> Server generates challenge -> Browser prompts for Passkey creation -> Server verifies & stores public key. Unauthenticated sign-up is rejected for emails that already have a registered passkey.
     2.  **Login:** User enters email -> Server generates challenge -> Browser prompts for Passkey signature -> Server verifies signature -> Issues **ASP.NET Core Session Cookie**.
+    3.  **Multi-Machine Sign-In (Device Pairing & Passkey Enrollment):**
+        *   On an already-signed-in machine, the user opens `/account/devices` and generates a single-use 8-character pairing code (`XXXX-XXXX`, 10-minute expiry, SHA-256 hashed in memory) and direct link (`/login?pairCode=...`).
+        *   On the new machine, the user opens the link or enters the code in the **Pair Device** tab on `/login` (`POST /api/auth/pairing/redeem`, rate-limited to 5 invalid attempts per 10-minute window).
+        *   The server atomically consumes the pairing code, issues the persistent **ASP.NET Core Session Cookie**, and redirects the new machine to `/account/devices?enroll=true` to register its own local passkey (`POST /api/auth/passkey/add-options` / `POST /api/auth/passkey/add`).
+        *   Users can view and remove registered passkeys on `/account/devices` (with a safeguard preventing deletion of the last remaining passkey).
 
 ### 4.2 CLI & MCP Authentication (Device Code Flow)
 Since the CLI and local MCP server cannot handle FIDO2 challenges directly (and to support headless agents), we use a "Device Code" style flow.

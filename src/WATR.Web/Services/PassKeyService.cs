@@ -1,11 +1,19 @@
 using Fido2NetLib;
 using Fido2NetLib.Objects;
+using WATR.Shared.DTOs;
 using WATR.Shared.Models;
 using WATR.Web.Data;
 using Microsoft.EntityFrameworkCore;
 using System.Text;
 
 namespace WATR.Web.Services;
+
+public enum DeletePassKeyResult
+{
+    Deleted,
+    NotFound,
+    LastPassKeyNotAllowed
+}
 
 public class PassKeyService
 {
@@ -42,7 +50,7 @@ public class PassKeyService
         });
     }
 
-    public async Task<UserPassKey> CreatePassKeyAsync(User user, AuthenticatorAttestationRawResponse response, CredentialCreateOptions options)
+    public async Task<UserPassKey> CreatePassKeyAsync(User user, AuthenticatorAttestationRawResponse response, CredentialCreateOptions options, string? name = null)
     {
         var success = await _fido2.MakeNewCredentialAsync(new MakeNewCredentialParams
         {
@@ -56,6 +64,13 @@ public class PassKeyService
             throw new Exception("Failed to verify credential");
         }
 
+        var sanitizedName = NormalizeName(name);
+        if (string.IsNullOrEmpty(sanitizedName))
+        {
+            var existingCount = await _db.UserPassKeys.CountAsync(pk => pk.UserId == user.Id);
+            sanitizedName = $"Passkey {existingCount + 1}";
+        }
+
         var passKey = new UserPassKey
         {
             Id = Guid.NewGuid(),
@@ -63,7 +78,9 @@ public class PassKeyService
             CredentialId = success.Id,
             PublicKey = success.PublicKey,
             SignatureCounter = success.SignCount,
-            AaGuid = success.AaGuid
+            AaGuid = success.AaGuid,
+            Name = sanitizedName,
+            CreatedAt = DateTime.UtcNow
         };
 
         _db.UserPassKeys.Add(passKey);
@@ -72,11 +89,88 @@ public class PassKeyService
         return passKey;
     }
 
-    public async Task<AssertionOptions> MakeAssertionOptionsAsync(string email)
+    public async Task<List<PassKeyDto>> GetUserPassKeysAsync(Guid userId)
+    {
+        var passKeys = await _db.UserPassKeys
+            .Where(pk => pk.UserId == userId)
+            .OrderBy(pk => pk.CreatedAt)
+            .ToListAsync();
+
+        return passKeys
+            .Select((pk, idx) => new PassKeyDto
+            {
+                Id = pk.Id,
+                Name = string.IsNullOrWhiteSpace(pk.Name) ? $"Passkey {idx + 1}" : pk.Name,
+                CreatedAt = pk.CreatedAt,
+                LastUsedAt = pk.LastUsedAt
+            })
+            .ToList();
+    }
+
+    public async Task<CredentialCreateOptions> MakeAddCredentialOptionsAsync(Guid userId)
     {
         var user = await _db.Users
             .Include(u => u.PassKeys)
-            .FirstOrDefaultAsync(u => u.Email == email);
+            .FirstOrDefaultAsync(u => u.Id == userId);
+
+        if (user == null)
+        {
+            throw new InvalidOperationException("User not found.");
+        }
+
+        var existingKeys = user.PassKeys
+            .Select(pk => new PublicKeyCredentialDescriptor(pk.CredentialId))
+            .ToList();
+
+        return MakeCredentialOptions(user, existingKeys);
+    }
+
+    public async Task<PassKeyDto> AddPassKeyAsync(Guid userId, AuthenticatorAttestationRawResponse response, CredentialCreateOptions options, string? name = null)
+    {
+        var user = await _db.Users.FindAsync(userId);
+        if (user == null)
+        {
+            throw new InvalidOperationException("User not found.");
+        }
+
+        var passKey = await CreatePassKeyAsync(user, response, options, name);
+        return new PassKeyDto
+        {
+            Id = passKey.Id,
+            Name = passKey.Name,
+            CreatedAt = passKey.CreatedAt,
+            LastUsedAt = passKey.LastUsedAt
+        };
+    }
+
+    public async Task<DeletePassKeyResult> DeletePassKeyAsync(Guid userId, Guid passKeyId)
+    {
+        var passKeys = await _db.UserPassKeys
+            .Where(pk => pk.UserId == userId)
+            .ToListAsync();
+
+        var target = passKeys.FirstOrDefault(pk => pk.Id == passKeyId);
+        if (target == null)
+        {
+            return DeletePassKeyResult.NotFound;
+        }
+
+        if (passKeys.Count <= 1)
+        {
+            return DeletePassKeyResult.LastPassKeyNotAllowed;
+        }
+
+        _db.UserPassKeys.Remove(target);
+        await _db.SaveChangesAsync();
+        return DeletePassKeyResult.Deleted;
+    }
+
+    public async Task<AssertionOptions> MakeAssertionOptionsAsync(string email)
+    {
+        var normalizedEmail = email.Trim().ToLowerInvariant();
+        var user = await _db.Users
+            .Include(u => u.PassKeys)
+            .FirstOrDefaultAsync(u => u.Email.ToLower() == normalizedEmail);
 
         if (user == null)
         {
@@ -123,8 +217,16 @@ public class PassKeyService
 
         // Update counter
         passKey.SignatureCounter = success.SignCount;
+        passKey.LastUsedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync();
 
         return passKey.User;
+    }
+
+    private static string NormalizeName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+        var trimmed = name.Trim();
+        return trimmed.Length > 100 ? trimmed[..100] : trimmed;
     }
 }

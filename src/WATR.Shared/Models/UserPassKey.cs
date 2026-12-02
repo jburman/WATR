@@ -17,6 +17,13 @@ public class UserPassKey
     public uint SignatureCounter { get; set; }
     
     public Guid AaGuid { get; set; }
+
+    [MaxLength(100)]
+    public string Name { get; set; } = string.Empty;
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    public DateTime? LastUsedAt { get; set; }
     
     // Navigation property
     public User? User { get; set; }

@@ -31,6 +31,8 @@ public class WatrDbContext : DbContext
         // UserPassKey configuration
         modelBuilder.Entity<UserPassKey>(entity =>
         {
+            entity.Property(e => e.Name).HasDefaultValue("");
+
             entity.HasOne(d => d.User)
                 .WithMany(p => p.PassKeys)
                 .HasForeignKey(d => d.UserId)
