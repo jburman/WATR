@@ -33,7 +33,7 @@ public class JwtTokenService
             issuer: "WATR",
             audience: "WATR",
             claims: claims,
-            expires: DateTime.Now.AddHours(1),
+            expires: DateTime.UtcNow.AddHours(1),
             signingCredentials: credentials);
 
         return new JwtSecurityTokenHandler().WriteToken(token);

@@ -10,29 +10,43 @@ public class TokenStore
     private const string TokenFileName = "tokens.dat";
     private readonly string _tokenPath;
 
-    public TokenStore()
+    public TokenStore() : this(null)
     {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        _tokenPath = Path.Combine(home, ".watr", TokenFileName);
+    }
+
+    public TokenStore(string? tokenPath)
+    {
+        if (!string.IsNullOrWhiteSpace(tokenPath))
+        {
+            _tokenPath = tokenPath;
+        }
+        else
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            _tokenPath = Path.Combine(home, ".watr", TokenFileName);
+        }
     }
 
     public void SaveTokens(string accessToken, string refreshToken)
     {
         var directory = Path.GetDirectoryName(_tokenPath);
-        if (!Directory.Exists(directory)) Directory.CreateDirectory(directory!);
+        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory)) Directory.CreateDirectory(directory);
 
         var data = JsonSerializer.Serialize(new Tokens { AccessToken = accessToken, RefreshToken = refreshToken }, CliJsonContext.Default.Tokens);
-        
+        var tempPath = $"{_tokenPath}.{Guid.NewGuid():N}.tmp";
+
         if (OperatingSystem.IsWindows())
         {
             var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(data), null, DataProtectionScope.CurrentUser);
-            File.WriteAllBytes(_tokenPath, encrypted);
+            File.WriteAllBytes(tempPath, encrypted);
         }
         else
         {
             // Fallback for non-windows (not secure, should use keyring/keychain in production)
-            File.WriteAllText(_tokenPath, data);
+            File.WriteAllText(tempPath, data);
         }
+
+        File.Move(tempPath, _tokenPath, overwrite: true);
     }
 
     public Tokens? LoadTokens()

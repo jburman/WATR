@@ -19,6 +19,21 @@ public class RevokeTokenRequest
     public string RefreshToken { get; set; } = string.Empty;
 }
 
+public class RefreshTokenRequest
+{
+    [JsonPropertyName("refreshToken")]
+    public string RefreshToken { get; set; } = string.Empty;
+}
+
+public class RefreshTokenResponse
+{
+    [JsonPropertyName("accessToken")]
+    public string AccessToken { get; set; } = string.Empty;
+
+    [JsonPropertyName("refreshToken")]
+    public string RefreshToken { get; set; } = string.Empty;
+}
+
 public class DeviceLoginInitRequest
 {
     [JsonPropertyName("code")]

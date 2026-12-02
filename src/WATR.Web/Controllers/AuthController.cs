@@ -22,6 +22,7 @@ public class AuthController : ControllerBase
     private readonly PassKeyService _passKeyService;
     private readonly DeviceCodeService _deviceCodeService;
     private readonly DevicePairingService _devicePairingService;
+    private readonly RefreshTokenService _refreshTokenService;
     private readonly WatrDbContext _db;
     private readonly IMemoryCache _cache;
     private readonly ILogger<AuthController> _logger;
@@ -31,6 +32,7 @@ public class AuthController : ControllerBase
         PassKeyService passKeyService,
         DeviceCodeService deviceCodeService,
         DevicePairingService devicePairingService,
+        RefreshTokenService refreshTokenService,
         WatrDbContext db,
         IMemoryCache cache,
         ILogger<AuthController> logger,
@@ -39,6 +41,7 @@ public class AuthController : ControllerBase
         _passKeyService = passKeyService;
         _deviceCodeService = deviceCodeService;
         _devicePairingService = devicePairingService;
+        _refreshTokenService = refreshTokenService;
         _db = db;
         _cache = cache;
         _logger = logger;
@@ -425,6 +428,33 @@ public class AuthController : ControllerBase
     {
         _logger.LogInformation("DeviceLoginInit: Code={Code}", request.Code);
         _deviceCodeService.Initiate(request.Code);
+        return Ok();
+    }
+
+    [AllowAnonymous]
+    [HttpPost("refresh")]
+    public async Task<IActionResult> Refresh([FromBody] RefreshTokenRequest request)
+    {
+        var refreshed = await _refreshTokenService.RefreshAsync(request.RefreshToken);
+        if (refreshed == null)
+        {
+            _logger.LogWarning("Refresh: Invalid, expired, or revoked refresh token");
+            return Unauthorized(new ErrorResponse
+            {
+                Error = "invalid_token",
+                Message = "Refresh token is invalid, expired, or revoked. Please run 'watr login'."
+            });
+        }
+
+        return Ok(refreshed);
+    }
+
+    [AllowAnonymous]
+    [HttpPost("revoke")]
+    public async Task<IActionResult> Revoke([FromBody] RevokeTokenRequest request)
+    {
+        var revoked = await _refreshTokenService.RevokeAsync(request.RefreshToken);
+        _logger.LogInformation("Revoke: TokenRevoked={Revoked}", revoked);
         return Ok();
     }
 

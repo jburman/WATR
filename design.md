@@ -99,6 +99,17 @@ The database uses SQLite. IDs for Tasks are **UUID v7** (Time-sortable).
 | `CreatedAt` | `DATETIME` | UTC timestamp when passkey was registered |
 | `LastUsedAt` | `DATETIME` | UTC, Nullable. Updated on successful login |
 
+#### **UserRefreshTokens**
+| Column | Type | Notes |
+| :--- | :--- | :--- |
+| `Id` | `Guid` | PK |
+| `UserId` | `Guid` | FK -> Users.Id |
+| `TokenHash` | `TEXT` | Unique SHA-256 hex hash of the refresh token |
+| `CreatedAt` | `DATETIME` | UTC |
+| `ExpiresAt` | `DATETIME` | UTC (30-day sliding window extended on refresh) |
+| `LastUsedAt` | `DATETIME` | UTC, Nullable |
+| `RevokedAt` | `DATETIME` | UTC, Nullable. Set on logout/revocation |
+
 #### **Projects**
 | Column | Type | Notes |
 | :--- | :--- | :--- |
@@ -197,8 +208,9 @@ Since the CLI and local MCP server cannot handle FIDO2 challenges directly (and 
 *   **Issuer/Audience:** `WATR`
 *   **Signing Key:** Must be stored securely in Azure App Service configuration (environment variable or Azure Key Vault reference). Never hardcoded.
 *   **Claims:** `sub` (UserId), `email`, `project_roles`.
-*   **Expiration:** Access Token (1 hour), Refresh Token (30 days).
-*   **Revocation:** `POST /api/auth/revoke` endpoint to invalidate refresh tokens (e.g., when a device is lost or an agent is decommissioned).
+*   **Expiration:** Access Token (1 hour), Refresh Token (30-day sliding window persisted as SHA-256 hash in `UserRefreshTokens`).
+*   **Refresh:** `POST /api/auth/refresh` validates a persisted refresh token, extends its 30-day sliding expiration, and returns a fresh 1-hour JWT access token. `ApiClient` automatically refreshes on `401 Unauthorized` (with single-flight locking and disk reload checks for concurrent `watr mcp` calls).
+*   **Revocation:** `POST /api/auth/revoke` endpoint to invalidate refresh tokens (e.g., on `watr logout` or when a device is lost).
 
 ### 4.4 CORS Policy
 *   The API endpoints (`/api/*`) should allow cross-origin requests from any origin since they are secured by JWT Bearer tokens.

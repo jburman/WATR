@@ -12,6 +12,7 @@ public class WatrDbContext : DbContext
 
     public DbSet<User> Users => Set<User>();
     public DbSet<UserPassKey> UserPassKeys => Set<UserPassKey>();
+    public DbSet<UserRefreshToken> UserRefreshTokens => Set<UserRefreshToken>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
@@ -35,6 +36,18 @@ public class WatrDbContext : DbContext
 
             entity.HasOne(d => d.User)
                 .WithMany(p => p.PassKeys)
+                .HasForeignKey(d => d.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // UserRefreshToken configuration
+        modelBuilder.Entity<UserRefreshToken>(entity =>
+        {
+            entity.HasIndex(e => e.TokenHash).IsUnique();
+            entity.HasIndex(e => e.UserId);
+
+            entity.HasOne(d => d.User)
+                .WithMany()
                 .HasForeignKey(d => d.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });

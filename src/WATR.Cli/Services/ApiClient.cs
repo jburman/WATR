@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using WATR.Shared.DTOs;
@@ -12,6 +13,7 @@ public class ApiClient
     private readonly HttpClient _http;
     private readonly ConfigService _config;
     private readonly TokenStore _tokenStore;
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
     public ApiClient(ConfigService config, TokenStore tokenStore, HttpClient? http = null)
     {
@@ -45,17 +47,11 @@ public class ApiClient
         }
 
         _http = new HttpClient { BaseAddress = new Uri(serverUrl) };
-        
-        var tokens = _tokenStore.LoadTokens();
-        if (tokens != null)
-        {
-            _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokens.AccessToken);
-        }
     }
 
     public async Task<T> GetAsync<T>(string path)
     {
-        var response = await _http.GetAsync(path.TrimStart('/'));
+        using var response = await SendWithAutoRefreshAsync(() => new HttpRequestMessage(HttpMethod.Get, path.TrimStart('/')));
         await EnsureSuccess(response);
         var typeInfo = (JsonTypeInfo<T>)AppJsonContext.Default.GetTypeInfo(typeof(T))!;
         return (await response.Content.ReadFromJsonAsync(typeInfo))!;
@@ -69,8 +65,10 @@ public class ApiClient
             throw new InvalidOperationException($"Type {body.GetType()} is not registered in AppJsonContext.");
         }
 
-        using var content = JsonContent.Create(body, bodyTypeInfo);
-        var response = await _http.PutAsync(path.TrimStart('/'), content);
+        using var response = await SendWithAutoRefreshAsync(() => new HttpRequestMessage(HttpMethod.Put, path.TrimStart('/'))
+        {
+            Content = JsonContent.Create(body, bodyTypeInfo)
+        });
         await EnsureSuccess(response);
         var typeInfo = (JsonTypeInfo<T>)AppJsonContext.Default.GetTypeInfo(typeof(T))!;
         return (await response.Content.ReadFromJsonAsync(typeInfo))!;
@@ -78,41 +76,41 @@ public class ApiClient
 
     public async Task<T> PostAsync<T>(string path, object? body = null)
     {
-        HttpContent? jsonContent = null;
+        JsonTypeInfo? bodyTypeInfo = null;
         if (body != null)
         {
-            var bodyTypeInfo = AppJsonContext.Default.GetTypeInfo(body.GetType());
+            bodyTypeInfo = AppJsonContext.Default.GetTypeInfo(body.GetType());
             if (bodyTypeInfo == null)
             {
                 throw new InvalidOperationException($"Type {body.GetType()} is not registered in AppJsonContext.");
             }
-            jsonContent = JsonContent.Create(body, bodyTypeInfo);
         }
 
-        using (jsonContent)
+        using var response = await SendWithAutoRefreshAsync(() => new HttpRequestMessage(HttpMethod.Post, path.TrimStart('/'))
         {
-            var response = await _http.PostAsync(path.TrimStart('/'), jsonContent);
-            await EnsureSuccess(response);
-            var typeInfo = (JsonTypeInfo<T>)AppJsonContext.Default.GetTypeInfo(typeof(T))!;
-            return (await response.Content.ReadFromJsonAsync(typeInfo))!;
-        }
+            Content = body != null ? JsonContent.Create(body, bodyTypeInfo!) : null
+        }, allowRefresh: !IsAuthLifecyclePath(path));
+        await EnsureSuccess(response);
+        var typeInfo = (JsonTypeInfo<T>)AppJsonContext.Default.GetTypeInfo(typeof(T))!;
+        return (await response.Content.ReadFromJsonAsync(typeInfo))!;
     }
 
     public async Task PostAsync(string path, object? body = null)
     {
-        HttpContent? content = null;
+        JsonTypeInfo? bodyTypeInfo = null;
         if (body != null)
         {
-            var bodyTypeInfo = AppJsonContext.Default.GetTypeInfo(body.GetType());
-            if (bodyTypeInfo == null) 
+            bodyTypeInfo = AppJsonContext.Default.GetTypeInfo(body.GetType());
+            if (bodyTypeInfo == null)
             {
-                 throw new InvalidOperationException($"Type {body.GetType()} is not registered in AppJsonContext.");
+                throw new InvalidOperationException($"Type {body.GetType()} is not registered in AppJsonContext.");
             }
-            content = JsonContent.Create(body, bodyTypeInfo);
         }
-        
-        var response = await _http.PostAsync(path.TrimStart('/'), content);
-        content?.Dispose();
+
+        using var response = await SendWithAutoRefreshAsync(() => new HttpRequestMessage(HttpMethod.Post, path.TrimStart('/'))
+        {
+            Content = body != null ? JsonContent.Create(body, bodyTypeInfo!) : null
+        }, allowRefresh: !IsAuthLifecyclePath(path));
         await EnsureSuccess(response);
     }
 
@@ -124,9 +122,10 @@ public class ApiClient
             throw new InvalidOperationException($"Type {body.GetType()} is not registered in AppJsonContext.");
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Patch, path.TrimStart('/'));
-        request.Content = JsonContent.Create(body, bodyTypeInfo);
-        var response = await _http.SendAsync(request);
+        using var response = await SendWithAutoRefreshAsync(() => new HttpRequestMessage(HttpMethod.Patch, path.TrimStart('/'))
+        {
+            Content = JsonContent.Create(body, bodyTypeInfo)
+        });
         await EnsureSuccess(response);
         var typeInfo = (JsonTypeInfo<T>)AppJsonContext.Default.GetTypeInfo(typeof(T))!;
         return (await response.Content.ReadFromJsonAsync(typeInfo))!;
@@ -135,15 +134,115 @@ public class ApiClient
     public async Task PatchAsync(string path, object body)
     {
         var bodyTypeInfo = AppJsonContext.Default.GetTypeInfo(body.GetType());
-        if (bodyTypeInfo == null) 
+        if (bodyTypeInfo == null)
         {
-             throw new InvalidOperationException($"Type {body.GetType()} is not registered in AppJsonContext.");
+            throw new InvalidOperationException($"Type {body.GetType()} is not registered in AppJsonContext.");
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Patch, path.TrimStart('/'));
-        request.Content = JsonContent.Create(body, bodyTypeInfo);
-        var response = await _http.SendAsync(request);
+        using var response = await SendWithAutoRefreshAsync(() => new HttpRequestMessage(HttpMethod.Patch, path.TrimStart('/'))
+        {
+            Content = JsonContent.Create(body, bodyTypeInfo)
+        });
         await EnsureSuccess(response);
+    }
+
+    private async Task<HttpResponseMessage> SendWithAutoRefreshAsync(Func<HttpRequestMessage> requestFactory, bool allowRefresh = true)
+    {
+        var attemptedAccessToken = _tokenStore.LoadTokens()?.AccessToken;
+        using var request = CreateAuthorizedRequest(requestFactory, attemptedAccessToken);
+        var response = await _http.SendAsync(request);
+
+        if (response.StatusCode != HttpStatusCode.Unauthorized || !allowRefresh)
+        {
+            return response;
+        }
+
+        var refreshed = await TryRefreshTokenAsync(attemptedAccessToken);
+        if (!refreshed)
+        {
+            return response;
+        }
+
+        response.Dispose();
+        var newAccessToken = _tokenStore.LoadTokens()?.AccessToken;
+        using var retryRequest = CreateAuthorizedRequest(requestFactory, newAccessToken);
+        return await _http.SendAsync(retryRequest);
+    }
+
+    private HttpRequestMessage CreateAuthorizedRequest(Func<HttpRequestMessage> requestFactory, string? accessToken)
+    {
+        var request = requestFactory();
+        if (!string.IsNullOrWhiteSpace(accessToken))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        }
+        return request;
+    }
+
+    private async Task<bool> TryRefreshTokenAsync(string? failedAccessToken)
+    {
+        await _refreshLock.WaitAsync();
+        try
+        {
+            var stored = _tokenStore.LoadTokens();
+            if (stored == null)
+            {
+                return false;
+            }
+
+            // Another concurrent request or CLI/MCP process already refreshed tokens on disk
+            if (!string.IsNullOrWhiteSpace(stored.AccessToken) &&
+                !string.Equals(stored.AccessToken, failedAccessToken, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(stored.RefreshToken))
+            {
+                return false;
+            }
+
+            using var refreshRequest = new HttpRequestMessage(HttpMethod.Post, "api/auth/refresh")
+            {
+                Content = JsonContent.Create(
+                    new RefreshTokenRequest { RefreshToken = stored.RefreshToken },
+                    AppJsonContext.Default.RefreshTokenRequest)
+            };
+
+            using var refreshResponse = await _http.SendAsync(refreshRequest);
+            if (!refreshResponse.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            var refreshed = await refreshResponse.Content.ReadFromJsonAsync(AppJsonContext.Default.RefreshTokenResponse);
+            if (refreshed == null || string.IsNullOrWhiteSpace(refreshed.AccessToken))
+            {
+                return false;
+            }
+
+            var nextRefreshToken = string.IsNullOrWhiteSpace(refreshed.RefreshToken)
+                ? stored.RefreshToken
+                : refreshed.RefreshToken;
+
+            _tokenStore.SaveTokens(refreshed.AccessToken, nextRefreshToken);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
+    private static bool IsAuthLifecyclePath(string path)
+    {
+        var normalized = path.TrimStart('/');
+        return normalized.Equals("api/auth/refresh", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("api/auth/revoke", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task EnsureSuccess(HttpResponseMessage response)

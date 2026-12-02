@@ -21,6 +21,8 @@ namespace WATR.Shared.Json;
 [JsonSerializable(typeof(LoginOptionsRequest))]
 [JsonSerializable(typeof(RegisterOptionsRequest))]
 [JsonSerializable(typeof(RevokeTokenRequest))]
+[JsonSerializable(typeof(RefreshTokenRequest))]
+[JsonSerializable(typeof(RefreshTokenResponse))]
 [JsonSerializable(typeof(DeviceLoginInitRequest))]
 [JsonSerializable(typeof(DeviceLoginStatusResponse))]
 [JsonSerializable(typeof(CreatePairingCodeRequest))]

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -6,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using WATR.Shared.DTOs;
 using WATR.Shared.Models;
 using WATR.Web.Data;
+using WATR.Web.Services;
 using Xunit;
 
 namespace WATR.Tests.Controllers;
@@ -170,5 +172,98 @@ public class AuthControllerTests : ControllerTestBase
             new RegisterOptionsRequest { Email = $"brandnew-{Guid.NewGuid()}@example.com", DisplayName = "New User" });
 
         Assert.Equal(HttpStatusCode.OK, newResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task RefreshToken_DeviceLogin_RefreshAndRevokeLifecycle()
+    {
+        var user = await CreateUserAndAuthenticateAsync();
+        var code = $"9999-{Random.Shared.Next(1000, 9999)}";
+
+        using var anonClient = _factory.CreateClient();
+        var initResp = await anonClient.PostAsJsonAsync("/api/auth/device-login-init", new DeviceLoginInitRequest { Code = code });
+        Assert.Equal(HttpStatusCode.OK, initResp.StatusCode);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var deviceCodeService = scope.ServiceProvider.GetRequiredService<DeviceCodeService>();
+            var approved = await deviceCodeService.ApproveAsync(code, user.Id);
+            Assert.True(approved);
+        }
+
+        var statusResp = await anonClient.GetAsync($"/api/auth/device-login-status?code={code}");
+        Assert.Equal(HttpStatusCode.OK, statusResp.StatusCode);
+        var status = await statusResp.Content.ReadFromJsonAsync<DeviceLoginStatusResponse>();
+        Assert.NotNull(status);
+        Assert.Equal("approved", status!.Status);
+        Assert.False(string.IsNullOrWhiteSpace(status.AccessToken));
+        Assert.False(string.IsNullOrWhiteSpace(status.RefreshToken));
+
+        // Verify refresh token is stored hashed (not plaintext)
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<WatrDbContext>>();
+            using var db = await dbFactory.CreateDbContextAsync();
+            var stored = await db.UserRefreshTokens.FirstOrDefaultAsync(t => t.UserId == user.Id);
+            Assert.NotNull(stored);
+            Assert.NotEqual(status.RefreshToken, stored!.TokenHash);
+            Assert.Null(stored.RevokedAt);
+        }
+
+        // Refresh produces a working access token
+        var refreshResp = await anonClient.PostAsJsonAsync(
+            "/api/auth/refresh",
+            new RefreshTokenRequest { RefreshToken = status.RefreshToken! });
+        Assert.Equal(HttpStatusCode.OK, refreshResp.StatusCode);
+        var refreshed = await refreshResp.Content.ReadFromJsonAsync<RefreshTokenResponse>();
+        Assert.NotNull(refreshed);
+        Assert.False(string.IsNullOrWhiteSpace(refreshed!.AccessToken));
+        Assert.Equal(status.RefreshToken, refreshed.RefreshToken);
+
+        using var refreshedClient = _factory.CreateClient();
+        refreshedClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", refreshed.AccessToken);
+        var meResp = await refreshedClient.GetAsync("/api/v1/user/me");
+        Assert.Equal(HttpStatusCode.OK, meResp.StatusCode);
+        var me = await meResp.Content.ReadFromJsonAsync<UserDto>();
+        Assert.Equal(user.Id, me?.Id);
+
+        // Revoking invalidates future refreshes
+        var revokeResp = await anonClient.PostAsJsonAsync(
+            "/api/auth/revoke",
+            new RevokeTokenRequest { RefreshToken = status.RefreshToken! });
+        Assert.Equal(HttpStatusCode.OK, revokeResp.StatusCode);
+
+        var refreshAfterRevoke = await anonClient.PostAsJsonAsync(
+            "/api/auth/refresh",
+            new RefreshTokenRequest { RefreshToken = status.RefreshToken! });
+        Assert.Equal(HttpStatusCode.Unauthorized, refreshAfterRevoke.StatusCode);
+    }
+
+    [Fact]
+    public async Task RefreshToken_ExpiredToken_ReturnsUnauthorized()
+    {
+        var user = await CreateUserAndAuthenticateAsync();
+        var rawToken = "expired-refresh-token-" + Guid.NewGuid().ToString("N");
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<WatrDbContext>>();
+            using var db = await dbFactory.CreateDbContextAsync();
+            db.UserRefreshTokens.Add(new UserRefreshToken
+            {
+                Id = Guid.NewGuid(),
+                UserId = user.Id,
+                TokenHash = RefreshTokenService.ComputeHash(rawToken),
+                CreatedAt = DateTime.UtcNow.AddDays(-31),
+                ExpiresAt = DateTime.UtcNow.AddMinutes(-1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var anonClient = _factory.CreateClient();
+        var refreshResp = await anonClient.PostAsJsonAsync(
+            "/api/auth/refresh",
+            new RefreshTokenRequest { RefreshToken = rawToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, refreshResp.StatusCode);
     }
 }

@@ -8,12 +8,14 @@ public class DeviceCodeService
 {
     private readonly IMemoryCache _cache;
     private readonly JwtTokenService _jwtService;
+    private readonly RefreshTokenService _refreshTokenService;
     private readonly WatrDbContext _db;
 
-    public DeviceCodeService(IMemoryCache cache, JwtTokenService jwtService, WatrDbContext db)
+    public DeviceCodeService(IMemoryCache cache, JwtTokenService jwtService, RefreshTokenService refreshTokenService, WatrDbContext db)
     {
         _cache = cache;
         _jwtService = jwtService;
+        _refreshTokenService = refreshTokenService;
         _db = db;
     }
 
@@ -47,7 +49,7 @@ public class DeviceCodeService
                 request.Status = DeviceCodeStatus.Approved;
                 request.UserId = user.Id;
                 request.AccessToken = _jwtService.GenerateAccessToken(user);
-                request.RefreshToken = _jwtService.GenerateRefreshToken();
+                request.RefreshToken = await _refreshTokenService.IssueRefreshTokenAsync(user.Id);
                 
                 _cache.Set($"device_code_{code}", request, TimeSpan.FromMinutes(5));
                 return true;

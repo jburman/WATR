@@ -27,7 +27,7 @@ public class LogoutCommand : AsyncCommand<LogoutCommand.Settings>
             try
             {
                 // Best effort revoke
-                await _api.PostAsync<object>("api/auth/revoke", new WATR.Shared.DTOs.RevokeTokenRequest { RefreshToken = tokens.RefreshToken });
+                await _api.PostAsync("api/auth/revoke", new WATR.Shared.DTOs.RevokeTokenRequest { RefreshToken = tokens.RefreshToken });
             }
             catch
             {
