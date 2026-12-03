@@ -53,6 +53,14 @@
                                             Placeholder="Select Organization..."
                                             Style="width: 210px; margin-right: 0.5rem;" />
                         }
+                        else if (OrgContext.SelectedOrganization != null)
+                        {
+                            <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.35rem"
+                                         Style="padding: 4px 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.06); margin-right: 0.5rem;">
+                                <RadzenIcon Icon="corporate_fare" Style="font-size: 1rem; opacity: 0.85;" />
+                                <RadzenText TextStyle="TextStyle.Body2" class="rz-m-0" Style="font-weight: 500;">@OrgContext.SelectedOrganization.Name</RadzenText>
+                            </RadzenStack>
+                        }
                         <RadzenLink Path="/account/devices" Text="Devices" Icon="devices" Style="margin-right: 1rem;" />
                         <RadzenLink Path="/admin/users" Text="Admin" Icon="admin_panel_settings" Style="margin-right: 1rem;" />
                         <RadzenText TextStyle="TextStyle.Body2">@context.User.Identity?.Name</RadzenText>
