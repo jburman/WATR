@@ -15,7 +15,7 @@
 <RadzenStack Gap="1rem">
     @if (ProjectContext.SelectedProject == null)
     {
-        <RadzenAlert AlertStyle="AlertStyle.Info">Please select a project to view items.</RadzenAlert>
+        <RadzenAlert AlertStyle="AlertStyle.Info">Please select or create a project to view items.</RadzenAlert>
     }
     else
     {
@@ -207,6 +207,7 @@
     private List<TaskItemSummaryDto> decisions = new();
     private List<TaskItemSummaryDto> allProjectDecisions = new();
     private HubConnection? hubConnection;
+    private Guid? joinedProjectId;
     private Guid currentUserId;
     private Guid? editingStatusId;
     private readonly HashSet<Guid> expandedTaskIds = new();
@@ -256,7 +257,8 @@
         await hubConnection.StartAsync();
         if (ProjectContext.SelectedProject != null)
         {
-            await hubConnection.InvokeAsync("JoinProject", ProjectContext.SelectedProject.Id.ToString());
+            joinedProjectId = ProjectContext.SelectedProject.Id;
+            await hubConnection.InvokeAsync("JoinProject", joinedProjectId.Value.ToString());
         }
     }
 
@@ -276,9 +278,18 @@
         await InvokeAsync(async () =>
         {
             var project = ProjectContext.SelectedProject;
-            if (hubConnection?.State == HubConnectionState.Connected && project != null)
+            if (hubConnection?.State == HubConnectionState.Connected)
             {
-                await hubConnection.InvokeAsync("JoinProject", project.Id.ToString());
+                if (joinedProjectId.HasValue && joinedProjectId != project?.Id)
+                {
+                    await hubConnection.InvokeAsync("LeaveProject", joinedProjectId.Value.ToString());
+                    joinedProjectId = null;
+                }
+                if (project != null && joinedProjectId != project.Id)
+                {
+                    joinedProjectId = project.Id;
+                    await hubConnection.InvokeAsync("JoinProject", project.Id.ToString());
+                }
             }
             await LoadAllData();
             StateHasChanged();
@@ -293,7 +304,12 @@
 
     private async Task LoadTasks()
     {
-        if (ProjectContext.SelectedProject != null)
+        if (ProjectContext.SelectedProject == null)
+        {
+            tasks = new();
+            return;
+        }
+
         {
             var typeFilter = string.IsNullOrWhiteSpace(selectedTaskSubType) ? "!Decision" : selectedTaskSubType;
             if (!string.IsNullOrWhiteSpace(searchQuery))
@@ -319,7 +335,13 @@
 
     private async Task LoadDecisions()
     {
-        if (ProjectContext.SelectedProject != null)
+        if (ProjectContext.SelectedProject == null)
+        {
+            decisions = new();
+            allProjectDecisions = new();
+            return;
+        }
+
         {
             var allDecisionsResponse = await TaskService.GetTasksAsync(
                 ProjectContext.SelectedProject.Id,

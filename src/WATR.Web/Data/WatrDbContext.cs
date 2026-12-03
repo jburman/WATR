@@ -13,6 +13,9 @@ public class WatrDbContext : DbContext
     public DbSet<User> Users => Set<User>();
     public DbSet<UserPassKey> UserPassKeys => Set<UserPassKey>();
     public DbSet<UserRefreshToken> UserRefreshTokens => Set<UserRefreshToken>();
+    public DbSet<Organization> Organizations => Set<Organization>();
+    public DbSet<OrganizationMember> OrganizationMembers => Set<OrganizationMember>();
+    public DbSet<OrganizationInvite> OrganizationInvites => Set<OrganizationInvite>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<ProjectMember> ProjectMembers => Set<ProjectMember>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
@@ -52,10 +55,66 @@ public class WatrDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        // Organization configuration
+        modelBuilder.Entity<Organization>(entity =>
+        {
+            entity.HasOne(d => d.CreatedBy)
+                .WithMany()
+                .HasForeignKey(d => d.CreatedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // OrganizationMember configuration
+        modelBuilder.Entity<OrganizationMember>(entity =>
+        {
+            entity.HasKey(e => new { e.OrganizationId, e.UserId });
+
+            entity.Property(e => e.Role)
+                .HasConversion<string>();
+
+            entity.HasOne(d => d.Organization)
+                .WithMany(p => p.Members)
+                .HasForeignKey(d => d.OrganizationId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(d => d.User)
+                .WithMany(p => p.OrganizationMemberships)
+                .HasForeignKey(d => d.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // OrganizationInvite configuration
+        modelBuilder.Entity<OrganizationInvite>(entity =>
+        {
+            entity.HasIndex(e => e.Token).IsUnique();
+            entity.HasIndex(e => e.OrganizationId);
+
+            entity.HasOne(d => d.Organization)
+                .WithMany(p => p.Invites)
+                .HasForeignKey(d => d.OrganizationId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(d => d.CreatedBy)
+                .WithMany()
+                .HasForeignKey(d => d.CreatedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
         // Project configuration
         modelBuilder.Entity<Project>(entity =>
         {
-            entity.HasIndex(e => e.Name).IsUnique();
+            entity.HasIndex(e => new { e.OrganizationId, e.Name })
+                .IsUnique()
+                .HasFilter("\"OrganizationId\" IS NOT NULL");
+
+            entity.HasIndex(e => new { e.CreatedByUserId, e.Name })
+                .IsUnique()
+                .HasFilter("\"OrganizationId\" IS NULL");
+
+            entity.HasOne(d => d.Organization)
+                .WithMany(p => p.Projects)
+                .HasForeignKey(d => d.OrganizationId)
+                .OnDelete(DeleteBehavior.SetNull);
             
             entity.HasOne(d => d.CreatedBy)
                 .WithMany()

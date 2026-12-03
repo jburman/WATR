@@ -1,28 +1,391 @@
 @page "/admin/users"
-@using WATR.Shared.DTOs
-@using WATR.Web.Services
+@using System.Security.Claims
 @using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using WATR.Shared.DTOs
+@using WATR.Shared.Enums
+@using WATR.Web.Services
 @attribute [Authorize]
+@inject OrganizationService OrganizationService
+@inject OrganizationContextService OrgContext
 @inject UserService UserService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@inject NotificationService NotificationService
+@inject DialogService DialogService
+@inject IJSRuntime JSRuntime
+@implements IDisposable
 
-<RadzenStack Gap="1rem">
-    <RadzenText TextStyle="TextStyle.H4">All Users</RadzenText>
+<PageTitle>Admin - WATR</PageTitle>
 
-    <RadzenDataGrid Data="@users" TItem="UserDto" AllowPaging="true" PageSize="20" AllowSorting="true" AllowFiltering="true" class="rz-shadow-2">
-        <Columns>
-            <RadzenDataGridColumn TItem="UserDto" Property="Id" Title="ID" Width="300px" />
-            <RadzenDataGridColumn TItem="UserDto" Property="DisplayName" Title="Display Name" />
-            <RadzenDataGridColumn TItem="UserDto" Property="Email" Title="Email" />
-            <RadzenDataGridColumn TItem="UserDto" Property="CreatedAt" Title="Joined" FormatString="{0:d}" />
-        </Columns>
-    </RadzenDataGrid>
-</RadzenStack>
+<div class="container py-3" style="max-width: 1050px;">
+    <RadzenStack Gap="1.5rem">
+        @if (OrgContext.SelectedOrganization == null)
+        {
+            <RadzenStack Gap="0.25rem">
+                <RadzenText TextStyle="TextStyle.H4" class="rz-m-0">Admin &amp; Organization</RadzenText>
+                <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.75;">
+                    You are currently in a personal workspace and only see projects you created.
+                </RadzenText>
+            </RadzenStack>
+
+            <RadzenCard class="rz-shadow-4" Style="border: 1px solid rgba(243, 156, 18, 0.35);">
+                <RadzenStack Gap="1rem">
+                    <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.5rem">
+                        <RadzenIcon Icon="corporate_fare" Style="color: #f39c12;" />
+                        <RadzenText TextStyle="TextStyle.H5" class="rz-m-0">Create an Organization</RadzenText>
+                    </RadzenStack>
+
+                    <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.85;">
+                        Create an Organization to collaborate with teammates. All of your existing projects and records will automatically be moved into the new organization, and you can invite others using invite links.
+                    </RadzenText>
+
+                    <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.End" Gap="0.75rem" Wrap="FlexWrap.Wrap">
+                        <RadzenFormField Text="Organization Name" Style="flex: 1; min-width: 240px;">
+                            <RadzenTextBox @bind-Value="newOrgName" Placeholder="e.g. Acme Engineering" Style="width: 100%;" />
+                        </RadzenFormField>
+                        <RadzenButton Text="Create Organization"
+                                      Icon="add_business"
+                                      ButtonStyle="ButtonStyle.Primary"
+                                      Busy="@isCreatingOrg"
+                                      Click="@OnCreateFirstOrganization" />
+                    </RadzenStack>
+                </RadzenStack>
+            </RadzenCard>
+
+            <RadzenCard class="rz-shadow-4">
+                <RadzenStack Gap="1rem">
+                    <RadzenText TextStyle="TextStyle.H5" class="rz-m-0">Users</RadzenText>
+                    <RadzenDataGrid Data="@personalUsers" TItem="UserDto" class="rz-shadow-1">
+                        <Columns>
+                            <RadzenDataGridColumn TItem="UserDto" Property="DisplayName" Title="Display Name" />
+                            <RadzenDataGridColumn TItem="UserDto" Property="Email" Title="Email" />
+                            <RadzenDataGridColumn TItem="UserDto" Property="CreatedAt" Title="Joined" Width="160px" FormatString="{0:d}" />
+                        </Columns>
+                    </RadzenDataGrid>
+                </RadzenStack>
+            </RadzenCard>
+        }
+        else
+        {
+            var activeOrg = OrgContext.SelectedOrganization;
+            var isOrgAdmin = activeOrg.Role == OrganizationRole.Admin;
+
+            <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween" Wrap="FlexWrap.Wrap" Gap="1rem">
+                <RadzenStack Gap="0.25rem">
+                    <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.75rem">
+                        <RadzenText TextStyle="TextStyle.H4" class="rz-m-0">@activeOrg.Name</RadzenText>
+                        <RadzenBadge BadgeStyle="@(isOrgAdmin ? BadgeStyle.Primary : BadgeStyle.Secondary)" Text="@activeOrg.Role.ToString()" />
+                    </RadzenStack>
+                    <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.75;">
+                        Manage members and invite links for this organization.
+                    </RadzenText>
+                </RadzenStack>
+
+                <RadzenButton Text="New Organization"
+                              Icon="add_business"
+                              ButtonStyle="ButtonStyle.Secondary"
+                              Variant="Variant.Outlined"
+                              Click="@OnOpenCreateOrgDialog" />
+            </RadzenStack>
+
+            <RadzenCard class="rz-shadow-4">
+                <RadzenStack Gap="1rem">
+                    <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.5rem">
+                        <RadzenIcon Icon="group" />
+                        <RadzenText TextStyle="TextStyle.H5" class="rz-m-0">Members (@orgMembers.Count)</RadzenText>
+                    </RadzenStack>
+
+                    <RadzenDataGrid Data="@orgMembers" TItem="OrganizationMemberDto" AllowPaging="true" PageSize="20" AllowSorting="true" AllowFiltering="true">
+                        <Columns>
+                            <RadzenDataGridColumn TItem="OrganizationMemberDto" Property="DisplayName" Title="Display Name" />
+                            <RadzenDataGridColumn TItem="OrganizationMemberDto" Property="Email" Title="Email" />
+                            <RadzenDataGridColumn TItem="OrganizationMemberDto" Property="Role" Title="Role" Width="130px">
+                                <Template Context="m">
+                                    <RadzenBadge BadgeStyle="@(m.Role == OrganizationRole.Admin ? BadgeStyle.Primary : BadgeStyle.Info)" Text="@m.Role.ToString()" />
+                                </Template>
+                            </RadzenDataGridColumn>
+                            <RadzenDataGridColumn TItem="OrganizationMemberDto" Property="JoinedAt" Title="Joined" Width="180px">
+                                <Template Context="m">@m.JoinedAt.ToLocalTime().ToString("g")</Template>
+                            </RadzenDataGridColumn>
+                        </Columns>
+                    </RadzenDataGrid>
+                </RadzenStack>
+            </RadzenCard>
+
+            @if (isOrgAdmin)
+            {
+                <RadzenCard class="rz-shadow-4">
+                    <RadzenStack Gap="1rem">
+                        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.5rem">
+                            <RadzenIcon Icon="link" />
+                            <RadzenText TextStyle="TextStyle.H5" class="rz-m-0">Invite Links</RadzenText>
+                        </RadzenStack>
+
+                        <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.8;">
+                            Other users can only join <strong>@activeOrg.Name</strong> using an active invite link.
+                        </RadzenText>
+
+                        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.End" Gap="0.75rem" Wrap="FlexWrap.Wrap">
+                            <RadzenFormField Text="Expires In" Style="width: 170px;">
+                                <RadzenDropDown TValue="int" Data="@expirationOptions" TextProperty="Label" ValueProperty="Days" @bind-Value="inviteExpiresInDays" Style="width: 100%;" />
+                            </RadzenFormField>
+                            <RadzenFormField Text="Max Uses (optional)" Style="width: 180px;">
+                                <RadzenNumeric TValue="int?" @bind-Value="inviteMaxUses" Min="1" Placeholder="Unlimited" Style="width: 100%;" />
+                            </RadzenFormField>
+                            <RadzenButton Text="Create Invite Link"
+                                          Icon="person_add"
+                                          ButtonStyle="ButtonStyle.Primary"
+                                          Busy="@isCreatingInvite"
+                                          Click="@OnCreateInvite" />
+                        </RadzenStack>
+
+                        @if (latestInvite != null && latestInvite.OrganizationId == activeOrg.Id)
+                        {
+                            <div class="rz-p-3" style="background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(243, 156, 18, 0.4); border-radius: 10px;">
+                                <RadzenStack Gap="0.5rem">
+                                    <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween" Wrap="FlexWrap.Wrap" Gap="0.5rem">
+                                        <RadzenText TextStyle="TextStyle.Subtitle2" class="rz-m-0">Invite Link Ready</RadzenText>
+                                        <RadzenButton Text="Copy Invite Link" Icon="content_copy" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Primary" Click="@(() => CopyInviteLink(latestInvite.Token))" />
+                                    </RadzenStack>
+                                    <RadzenTextBox Value="@GetInviteUrl(latestInvite.Token)" ReadOnly="true" Style="width: 100%; font-family: monospace;" />
+                                </RadzenStack>
+                            </div>
+                        }
+
+                        <RadzenDataGrid Data="@activeInvites" TItem="OrganizationInviteDto" EmptyText="No active invite links.">
+                            <Columns>
+                                <RadzenDataGridColumn TItem="OrganizationInviteDto" Title="Invite Link">
+                                    <Template Context="inv">
+                                        <span style="font-family: monospace; font-size: 0.85rem;">@GetInviteUrl(inv.Token)</span>
+                                    </Template>
+                                </RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="OrganizationInviteDto" Property="CreatedByDisplayName" Title="Created By" Width="150px" />
+                                <RadzenDataGridColumn TItem="OrganizationInviteDto" Property="ExpiresAt" Title="Expires" Width="170px">
+                                    <Template Context="inv">@inv.ExpiresAt.ToLocalTime().ToString("g")</Template>
+                                </RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="OrganizationInviteDto" Title="Uses" Width="100px" Sortable="false">
+                                    <Template Context="inv">@inv.UseCount / @(inv.MaxUses?.ToString() ?? "∞")</Template>
+                                </RadzenDataGridColumn>
+                                <RadzenDataGridColumn TItem="OrganizationInviteDto" Title="Actions" Width="170px" Sortable="false">
+                                    <Template Context="inv">
+                                        <RadzenStack Orientation="Orientation.Horizontal" Gap="0.25rem">
+                                            <RadzenButton Icon="content_copy" Text="Copy" Size="ButtonSize.ExtraSmall" Variant="Variant.Text" Click="@(() => CopyInviteLink(inv.Token))" />
+                                            <RadzenButton Icon="block" Text="Revoke" Size="ButtonSize.ExtraSmall" ButtonStyle="ButtonStyle.Danger" Variant="Variant.Text" Click="@(() => OnRevokeInvite(inv.Id))" />
+                                        </RadzenStack>
+                                    </Template>
+                                </RadzenDataGridColumn>
+                            </Columns>
+                        </RadzenDataGrid>
+                    </RadzenStack>
+                </RadzenCard>
+            }
+        }
+    </RadzenStack>
+</div>
 
 @code {
-    private List<UserDto> users = new();
+    private sealed record ExpirationOption(string Label, int Days);
+
+    private static readonly List<ExpirationOption> expirationOptions = new()
+    {
+        new("1 day", 1),
+        new("7 days", 7),
+        new("30 days", 30)
+    };
+
+    private Guid currentUserId;
+    private List<UserDto> personalUsers = new();
+    private List<OrganizationMemberDto> orgMembers = new();
+    private List<OrganizationInviteDto> activeInvites = new();
+
+    private string newOrgName = "";
+    private bool isCreatingOrg = false;
+
+    private int inviteExpiresInDays = 7;
+    private int? inviteMaxUses;
+    private bool isCreatingInvite = false;
+    private OrganizationInviteDto? latestInvite;
 
     protected override async Task OnInitializedAsync()
     {
-        users = await UserService.GetAllUsersAsync();
+        OrgContext.OnOrganizationChanged += HandleOrganizationChanged;
+
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var userIdClaim = authState.User.FindFirst(ClaimTypes.NameIdentifier);
+        if (userIdClaim == null || !Guid.TryParse(userIdClaim.Value, out currentUserId))
+        {
+            Navigation.NavigateTo("/login", true);
+            return;
+        }
+
+        await OrgContext.InitializeAsync(currentUserId);
+        await LoadCurrentScopeDataAsync();
+    }
+
+    private async void HandleOrganizationChanged()
+    {
+        await InvokeAsync(async () =>
+        {
+            latestInvite = null;
+            await LoadCurrentScopeDataAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadCurrentScopeDataAsync()
+    {
+        var activeOrg = OrgContext.SelectedOrganization;
+        if (activeOrg == null)
+        {
+            personalUsers = await UserService.GetVisibleUsersAsync(currentUserId, null);
+            orgMembers = new();
+            activeInvites = new();
+            return;
+        }
+
+        personalUsers = new();
+        orgMembers = await OrganizationService.GetOrganizationMembersAsync(activeOrg.Id, currentUserId);
+        if (activeOrg.Role == OrganizationRole.Admin)
+        {
+            activeInvites = await OrganizationService.GetOrganizationInvitesAsync(activeOrg.Id, currentUserId);
+        }
+        else
+        {
+            activeInvites = new();
+        }
+    }
+
+    private async Task OnCreateFirstOrganization()
+    {
+        if (string.IsNullOrWhiteSpace(newOrgName))
+        {
+            NotificationService.Notify(NotificationSeverity.Warning, "Name Required", "Please enter an organization name.");
+            return;
+        }
+
+        isCreatingOrg = true;
+        try
+        {
+            var created = await OrganizationService.CreateOrganizationAsync(newOrgName, currentUserId);
+            newOrgName = "";
+            await OrgContext.RefreshAsync(currentUserId, created.Id);
+            NotificationService.Notify(NotificationSeverity.Success, "Organization Created", $"'{created.Name}' is ready and your projects have been moved into it.");
+        }
+        catch (Exception ex)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Error", ex.Message);
+        }
+        finally
+        {
+            isCreatingOrg = false;
+        }
+    }
+
+    private async Task OnOpenCreateOrgDialog()
+    {
+        string dialogOrgName = "";
+        var confirmed = await DialogService.OpenAsync("Create New Organization", ds =>
+            @<RadzenStack Gap="1rem">
+                <RadzenText TextStyle="TextStyle.Body2" Style="opacity: 0.8;">
+                    Create a separate organization with its own projects, members, and invite links.
+                </RadzenText>
+                <RadzenFormField Text="Organization Name">
+                    <RadzenTextBox @bind-Value="dialogOrgName" Placeholder="e.g. Side Project Team" Style="width: 100%;" />
+                </RadzenFormField>
+                <RadzenStack Orientation="Orientation.Horizontal" JustifyContent="JustifyContent.End" Gap="0.75rem">
+                    <RadzenButton Text="Cancel" Click="@(() => ds.Close(false))" ButtonStyle="ButtonStyle.Light" />
+                    <RadzenButton Text="Create" Click="@(() => ds.Close(true))" ButtonStyle="ButtonStyle.Primary" />
+                </RadzenStack>
+            </RadzenStack>
+        );
+
+        if (confirmed == true)
+        {
+            if (string.IsNullOrWhiteSpace(dialogOrgName))
+            {
+                NotificationService.Notify(NotificationSeverity.Warning, "Name Required", "Organization name is required.");
+                return;
+            }
+
+            try
+            {
+                var created = await OrganizationService.CreateOrganizationAsync(dialogOrgName, currentUserId);
+                await OrgContext.RefreshAsync(currentUserId, created.Id);
+                NotificationService.Notify(NotificationSeverity.Success, "Organization Created", $"Switched to '{created.Name}'.");
+            }
+            catch (Exception ex)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "Error", ex.Message);
+            }
+        }
+    }
+
+    private async Task OnCreateInvite()
+    {
+        var activeOrg = OrgContext.SelectedOrganization;
+        if (activeOrg == null) return;
+
+        isCreatingInvite = true;
+        try
+        {
+            latestInvite = await OrganizationService.CreateInviteAsync(activeOrg.Id, currentUserId, inviteExpiresInDays, inviteMaxUses);
+            inviteMaxUses = null;
+            activeInvites = await OrganizationService.GetOrganizationInvitesAsync(activeOrg.Id, currentUserId);
+            NotificationService.Notify(NotificationSeverity.Success, "Invite Created", "Share the link with teammates to let them join.");
+        }
+        catch (Exception ex)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Error", ex.Message);
+        }
+        finally
+        {
+            isCreatingInvite = false;
+        }
+    }
+
+    private async Task OnRevokeInvite(Guid inviteId)
+    {
+        var activeOrg = OrgContext.SelectedOrganization;
+        if (activeOrg == null) return;
+
+        try
+        {
+            var revoked = await OrganizationService.RevokeInviteAsync(activeOrg.Id, inviteId, currentUserId);
+            if (revoked)
+            {
+                if (latestInvite?.Id == inviteId)
+                {
+                    latestInvite = null;
+                }
+                activeInvites = await OrganizationService.GetOrganizationInvitesAsync(activeOrg.Id, currentUserId);
+                NotificationService.Notify(NotificationSeverity.Info, "Invite Revoked", "That invite link can no longer be used.");
+            }
+        }
+        catch (Exception ex)
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Error", ex.Message);
+        }
+    }
+
+    private string GetInviteUrl(string token) =>
+        $"{Navigation.BaseUri.TrimEnd('/')}/invite/{Uri.EscapeDataString(token)}";
+
+    private async Task CopyInviteLink(string token)
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("copyToClipboard", GetInviteUrl(token));
+            NotificationService.Notify(NotificationSeverity.Success, "Copied", "Invite link copied to clipboard.");
+        }
+        catch
+        {
+            NotificationService.Notify(NotificationSeverity.Error, "Copy Failed", "Could not copy invite link.");
+        }
+    }
+
+    public void Dispose()
+    {
+        OrgContext.OnOrganizationChanged -= HandleOrganizationChanged;
     }
 }

@@ -16,16 +16,18 @@ public class ProjectContextService
     
     public event Action? OnProjectChanged;
 
-    public async Task SelectProjectAsync(ProjectDto? project)
+    public async Task SelectProjectAsync(ProjectDto? project, Guid? organizationId = null)
     {
         SelectedProject = project;
         OnProjectChanged?.Invoke();
+
+        var storageKey = GetStorageKey(organizationId ?? project?.OrganizationId);
 
         if (project != null)
         {
             try
             {
-                await _localStorage.SetAsync("selectedProjectId", project.Id);
+                await _localStorage.SetAsync(storageKey, project.Id);
             }
             catch
             {
@@ -36,7 +38,7 @@ public class ProjectContextService
         {
             try
             {
-                await _localStorage.DeleteAsync("selectedProjectId");
+                await _localStorage.DeleteAsync(storageKey);
             }
             catch
             {
@@ -51,11 +53,12 @@ public class ProjectContextService
         _ = SelectProjectAsync(project); // Fire and forget storage update
     }
 
-    public async Task<Guid?> GetStoredProjectIdAsync()
+    public async Task<Guid?> GetStoredProjectIdAsync(Guid? organizationId = null)
     {
         try
         {
-            var result = await _localStorage.GetAsync<Guid>("selectedProjectId");
+            var storageKey = GetStorageKey(organizationId);
+            var result = await _localStorage.GetAsync<Guid>(storageKey);
             return result.Success ? result.Value : null;
         }
         catch
@@ -63,4 +66,7 @@ public class ProjectContextService
             return null;
         }
     }
+
+    private static string GetStorageKey(Guid? organizationId) =>
+        organizationId.HasValue ? $"selectedProjectId_{organizationId.Value:N}" : "selectedProjectId";
 }

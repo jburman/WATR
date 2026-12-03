@@ -129,6 +129,8 @@ builder.Services.AddSingleton<DevicePairingService>();
 builder.Services.AddScoped<TaskService>();
 builder.Services.AddScoped<ProjectService>();
 builder.Services.AddScoped<ProjectContextService>();
+builder.Services.AddScoped<OrganizationService>();
+builder.Services.AddScoped<OrganizationContextService>();
 builder.Services.AddScoped<UserService>();
 builder.Services.AddMemoryCache();
 

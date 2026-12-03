@@ -12,6 +12,8 @@ public class Project
     public string Description { get; set; } = string.Empty;
     
     public Guid CreatedByUserId { get; set; }
+
+    public Guid? OrganizationId { get; set; }
     
     public DateTime CreatedAt { get; set; }
     
@@ -21,6 +23,7 @@ public class Project
     
     // Navigation properties
     public User? CreatedBy { get; set; }
+    public Organization? Organization { get; set; }
     public ICollection<ProjectMember> Members { get; set; } = new List<ProjectMember>();
     public ICollection<TaskItem> Tasks { get; set; } = new List<TaskItem>();
 }

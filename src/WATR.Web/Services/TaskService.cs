@@ -500,14 +500,10 @@ public class TaskService
             throw new UnauthorizedAccessException("User is not a member of this project");
         }
 
-        // Logic fix: Only assigned user or admin can release.
-        // We need to fetch membership role.
-        var member = await db.ProjectMembers.FirstOrDefaultAsync(m => m.ProjectId == task.ProjectId && m.UserId == userId);
-        if (member == null) throw new UnauthorizedAccessException("User is not a member");
-
-        if (task.AssignedToUserId != userId && member.Role != ProjectRole.Admin)
+        // Only assigned user or an admin can release.
+        if (task.AssignedToUserId != userId && !await ProjectService.CanAdminProjectAsync(db, task.ProjectId, userId))
         {
-             throw new UnauthorizedAccessException("Only the assignee or an admin can release this task.");
+            throw new UnauthorizedAccessException("Only the assignee or an admin can release this task.");
         }
 
         task.AssignedToUserId = null;
@@ -842,7 +838,7 @@ public class TaskService
 
     private async Task<bool> VerifyMembershipAsync(WatrDbContext db, Guid projectId, Guid userId)
     {
-        return await db.ProjectMembers.AnyAsync(m => m.ProjectId == projectId && m.UserId == userId);
+        return await ProjectService.HasProjectAccessAsync(db, projectId, userId);
     }
 
     private static TaskItemDto MapToDto(TaskItem t)

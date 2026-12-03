@@ -14,8 +14,11 @@ public class User
     public string DisplayName { get; set; } = string.Empty;
     
     public DateTime CreatedAt { get; set; }
+
+    public Guid? LastSelectedOrganizationId { get; set; }
     
     // Navigation properties
     public ICollection<UserPassKey> PassKeys { get; set; } = new List<UserPassKey>();
     public ICollection<ProjectMember> ProjectMemberships { get; set; } = new List<ProjectMember>();
+    public ICollection<OrganizationMember> OrganizationMemberships { get; set; } = new List<OrganizationMember>();
 }

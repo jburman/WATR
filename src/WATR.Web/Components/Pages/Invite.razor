@@ -1,0 +1,218 @@
+@page "/invite/{Token}"
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using WATR.Shared.DTOs
+@using WATR.Web.Components.Layout
+@using WATR.Web.Services
+@layout EmptyLayout
+@attribute [AllowAnonymous]
+@rendermode InteractiveServer
+@inject OrganizationService OrganizationService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+
+<PageTitle>Organization Invite - WATR</PageTitle>
+
+<style>
+    .invite-container {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        width: 100vw;
+        background: radial-gradient(circle at top right, #3a2212 0%, #121212 60%),
+                    radial-gradient(circle at bottom left, #1a1a1a 0%, #000000 100%);
+        font-family: 'Inter', sans-serif;
+        padding: 1.5rem;
+        box-sizing: border-box;
+    }
+
+    .invite-card {
+        width: 100%;
+        max-width: 440px;
+        padding: 2.5rem;
+        border-radius: 24px;
+        background: rgba(30, 30, 30, 0.7);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
+        text-align: center;
+        color: #fff;
+    }
+
+    .invite-btn {
+        background: linear-gradient(135deg, #f39c12 0%, #d35400 100%);
+        color: white;
+        border: none;
+        padding: 14px 18px;
+        border-radius: 12px;
+        font-size: 1rem;
+        font-weight: 700;
+        cursor: pointer;
+        width: 100%;
+        font-family: 'Inter', sans-serif;
+    }
+
+    .invite-btn:disabled {
+        opacity: 0.65;
+        cursor: not-allowed;
+    }
+
+    .invite-btn-secondary {
+        background: rgba(255, 255, 255, 0.1);
+        color: #eee;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        padding: 12px 18px;
+        border-radius: 12px;
+        font-size: 0.95rem;
+        font-weight: 600;
+        cursor: pointer;
+        width: 100%;
+        font-family: 'Inter', sans-serif;
+    }
+</style>
+
+<div class="invite-container">
+    <div class="invite-card">
+        <div class="cyberpunk-logo" style="display: inline-flex; align-items: center; justify-content: center; gap: 12px; cursor: default;">
+            <img src="logo1.png" alt="Logo" style="height: 52px; width: 52px; object-fit: contain;" />
+            <span style="font-size: 1.4rem;">WATR</span>
+        </div>
+
+        @if (isLoading)
+        {
+            <div style="color: #aaa;">Checking invite link...</div>
+        }
+        else if (preview == null || !preview.IsValid)
+        {
+            <div style="font-size: 1.2rem; font-weight: 700;">Invite Unavailable</div>
+            <div style="color: #ffad99; background: rgba(231, 76, 60, 0.2); border: 1px solid #c0392b; padding: 12px; border-radius: 10px; font-size: 0.9rem;">
+                @(preview?.InvalidReason ?? "This invite link is invalid or has expired.")
+            </div>
+            <button type="button" class="invite-btn-secondary" @onclick="@(() => Navigation.NavigateTo("/", true))">
+                Go to WATR
+            </button>
+        }
+        else if (!currentUserId.HasValue)
+        {
+            <div style="color: #bbb; font-size: 0.95rem;">You've been invited to join</div>
+            <div style="font-size: 1.6rem; font-weight: 800; color: #f39c12;">@preview.OrganizationName</div>
+            <div style="color: #999; font-size: 0.9rem;">
+                Sign in or create an account to join this organization.
+            </div>
+            <button type="button" class="invite-btn" @onclick="GoToLogin">Sign In to Join</button>
+            <button type="button" class="invite-btn-secondary" @onclick="GoToSignUp">Create Account to Join</button>
+        }
+        else if (preview.IsAlreadyMember)
+        {
+            <div style="color: #bbb; font-size: 0.95rem;">You're already a member of</div>
+            <div style="font-size: 1.6rem; font-weight: 800; color: #f39c12;">@preview.OrganizationName</div>
+            <button type="button" class="invite-btn" @onclick="OpenOrganization" disabled="@isBusy">
+                Open @preview.OrganizationName
+            </button>
+        }
+        else
+        {
+            <div style="color: #bbb; font-size: 0.95rem;">You've been invited to join</div>
+            <div style="font-size: 1.6rem; font-weight: 800; color: #f39c12;">@preview.OrganizationName</div>
+            <div style="color: #999; font-size: 0.9rem;">
+                Signed in as <strong>@currentUserDisplayName</strong>
+            </div>
+
+            @if (!string.IsNullOrEmpty(error))
+            {
+                <div style="color: #ffad99; background: rgba(231, 76, 60, 0.2); border: 1px solid #c0392b; padding: 10px; border-radius: 8px; font-size: 0.9rem;">
+                    @error
+                </div>
+            }
+
+            <button type="button" class="invite-btn" @onclick="AcceptInvite" disabled="@isBusy">
+                @(isBusy ? "Joining..." : $"Join {preview.OrganizationName}")
+            </button>
+            <button type="button" class="invite-btn-secondary" @onclick="@(() => Navigation.NavigateTo("/", true))" disabled="@isBusy">
+                Cancel
+            </button>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter]
+    public string Token { get; set; } = string.Empty;
+
+    private InvitePreviewDto? preview;
+    private Guid? currentUserId;
+    private string currentUserDisplayName = "";
+    private bool isLoading = true;
+    private bool isBusy = false;
+    private string error = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        if (authState.User.Identity?.IsAuthenticated == true)
+        {
+            var idClaim = authState.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (Guid.TryParse(idClaim, out var parsedId))
+            {
+                currentUserId = parsedId;
+                currentUserDisplayName = authState.User.Identity.Name ?? authState.User.FindFirst(ClaimTypes.Email)?.Value ?? "User";
+            }
+        }
+
+        preview = await OrganizationService.GetInvitePreviewAsync(Token, currentUserId);
+        isLoading = false;
+    }
+
+    private void GoToLogin()
+    {
+        var returnUrl = Uri.EscapeDataString($"/invite/{Token}");
+        Navigation.NavigateTo($"/login?returnUrl={returnUrl}", true);
+    }
+
+    private void GoToSignUp()
+    {
+        var returnUrl = Uri.EscapeDataString($"/invite/{Token}");
+        Navigation.NavigateTo($"/login?tab=signup&returnUrl={returnUrl}", true);
+    }
+
+    private async Task OpenOrganization()
+    {
+        if (!currentUserId.HasValue || preview == null) return;
+        isBusy = true;
+        try
+        {
+            await OrganizationService.SetLastSelectedOrganizationAsync(currentUserId.Value, preview.OrganizationId);
+            Navigation.NavigateTo("/", true);
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task AcceptInvite()
+    {
+        if (!currentUserId.HasValue) return;
+        error = "";
+        isBusy = true;
+        try
+        {
+            await OrganizationService.AcceptInviteAsync(Token, currentUserId.Value);
+            Navigation.NavigateTo("/", true);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+}

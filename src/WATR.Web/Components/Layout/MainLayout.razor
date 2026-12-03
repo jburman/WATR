@@ -3,10 +3,12 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @inject ProjectService ProjectService
 @inject ProjectContextService ProjectContext
+@inject OrganizationContextService OrgContext
 @inject NavigationManager Navigation
 @inject HttpClient Http
 @inject DialogService DialogService
 @inject NotificationService NotificationService
+@implements IDisposable
 
 <RadzenComponents />
 
@@ -40,6 +42,17 @@
             <AuthorizeView>
                 <Authorized>
                     <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" Gap="0.5rem">
+                        @if (OrgContext.UserOrganizations.Count > 1)
+                        {
+                            <RadzenDropDown TValue="Guid?"
+                                            Data="@OrgContext.UserOrganizations"
+                                            TextProperty="Name"
+                                            ValueProperty="Id"
+                                            Value="@OrgContext.SelectedOrganization?.Id"
+                                            Change="@OnOrganizationChanged"
+                                            Placeholder="Select Organization..."
+                                            Style="width: 210px; margin-right: 0.5rem;" />
+                        }
                         <RadzenLink Path="/account/devices" Text="Devices" Icon="devices" Style="margin-right: 1rem;" />
                         <RadzenLink Path="/admin/users" Text="Admin" Icon="admin_panel_settings" Style="margin-right: 1rem;" />
                         <RadzenText TextStyle="TextStyle.Body2">@context.User.Identity?.Name</RadzenText>
@@ -61,28 +74,71 @@
 
 @code {
     private List<ProjectDto> projects = new();
+    private Guid? currentUserId;
 
     [CascadingParameter]
     private Task<AuthenticationState> authenticationStateTask { get; set; } = default!;
 
     protected override async Task OnInitializedAsync()
     {
+        OrgContext.OnOrganizationChanged += HandleOrganizationChanged;
+        var authState = await authenticationStateTask;
+        if (authState.User.Identity?.IsAuthenticated == true)
+        {
+            currentUserId = Guid.Parse(authState.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+            await OrgContext.InitializeAsync(currentUserId.Value);
+        }
         await LoadProjects();
     }
 
-    private async Task LoadProjects()
+    private async void HandleOrganizationChanged()
+    {
+        await InvokeAsync(async () =>
+        {
+            await LoadProjects(forceReselect: true);
+            StateHasChanged();
+        });
+    }
+
+    private async Task OnOrganizationChanged(object value)
+    {
+        if (currentUserId.HasValue && value is Guid orgId)
+        {
+            try
+            {
+                await OrgContext.SelectOrganizationAsync(currentUserId.Value, orgId);
+            }
+            catch (Exception ex)
+            {
+                NotificationService.Notify(NotificationSeverity.Error, "Error", $"Failed to switch organization: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task LoadProjects(bool forceReselect = false)
     {
         var authState = await authenticationStateTask;
         if (authState.User.Identity?.IsAuthenticated == true)
         {
             var userId = Guid.Parse(authState.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-            projects = await ProjectService.GetUserProjectsAsync(userId);
-            
-            if (ProjectContext.SelectedProject == null && projects.Any())
+            var activeOrgId = OrgContext.SelectedOrganization?.Id;
+            projects = await ProjectService.GetProjectsForScopeAsync(userId, activeOrgId);
+
+            if (!projects.Any())
             {
-                var storedId = await ProjectContext.GetStoredProjectIdAsync();
+                await ProjectContext.SelectProjectAsync(null, activeOrgId);
+                return;
+            }
+
+            var currentStillValid = !forceReselect &&
+                ProjectContext.SelectedProject != null &&
+                projects.Any(p => p.Id == ProjectContext.SelectedProject.Id);
+
+            if (!currentStillValid)
+            {
+                var storedId = await ProjectContext.GetStoredProjectIdAsync(activeOrgId);
                 var projectToSelect = projects.FirstOrDefault(p => p.Id == storedId) ?? projects.First();
-                await ProjectContext.SelectProjectAsync(projectToSelect);
+                await ProjectContext.SelectProjectAsync(projectToSelect, activeOrgId);
             }
         }
     }
@@ -92,7 +148,7 @@
         if (value is Guid projectId)
         {
             var project = projects.FirstOrDefault(p => p.Id == projectId);
-            await ProjectContext.SelectProjectAsync(project);
+            await ProjectContext.SelectProjectAsync(project, OrgContext.SelectedOrganization?.Id);
         }
     }
 
@@ -136,9 +192,10 @@
 
             try 
             {
-                var newProject = await ProjectService.CreateProjectAsync(request, userId);
+                var activeOrgId = OrgContext.SelectedOrganization?.Id;
+                var newProject = await ProjectService.CreateProjectAsync(request, userId, activeOrgId, useExplicitOrganization: true);
                 await LoadProjects();
-                await ProjectContext.SelectProjectAsync(newProject); // Auto-select the new project
+                await ProjectContext.SelectProjectAsync(newProject, activeOrgId); // Auto-select the new project
                 NotificationService.Notify(NotificationSeverity.Success, "Success", $"Project '{newProject.Name}' created.");
             }
             catch (Exception ex)
@@ -210,5 +267,10 @@
     private void Logout()
     {
         Navigation.NavigateTo("api/auth/logout", true);
+    }
+
+    public void Dispose()
+    {
+        OrgContext.OnOrganizationChanged -= HandleOrganizationChanged;
     }
 }

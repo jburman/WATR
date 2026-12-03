@@ -380,12 +380,16 @@
     private string error = "";
     private bool isBusy = false;
     private bool pairCodeApplied = false;
+    private bool initialTabApplied = false;
 
     [SupplyParameterFromQuery]
     public string? ReturnUrl { get; set; }
 
     [SupplyParameterFromQuery(Name = "pairCode")]
     public string? PairCode { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? InitialTab { get; set; }
 
     protected override void OnParametersSet()
     {
@@ -394,6 +398,11 @@
             pairingCode = PairCode.Trim();
             activeTab = AuthTab.Pair;
             pairCodeApplied = true;
+        }
+        else if (!initialTabApplied && string.Equals(InitialTab, "signup", StringComparison.OrdinalIgnoreCase))
+        {
+            activeTab = AuthTab.SignUp;
+            initialTabApplied = true;
         }
     }
 

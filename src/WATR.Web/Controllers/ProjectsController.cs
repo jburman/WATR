@@ -17,13 +17,13 @@ public class ProjectsController : ApiControllerBase
     }
 
     [HttpGet]
-    public async Task<ActionResult<PaginatedResponse<ProjectDto>>> GetProjects(int page = 1, int pageSize = 20)
+    public async Task<ActionResult<PaginatedResponse<ProjectDto>>> GetProjects(int page = 1, int pageSize = 20, [FromQuery] Guid? organizationId = null)
     {
         var userIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userIdStr == null) return Unauthorized();
         var userId = Guid.Parse(userIdStr);
 
-        var result = await _projectService.GetUserProjectsPaginatedAsync(userId, page, pageSize);
+        var result = await _projectService.GetUserProjectsPaginatedAsync(userId, page, pageSize, organizationId);
         return result;
     }
 
@@ -63,14 +63,24 @@ public class ProjectsController : ApiControllerBase
     }
 
     [HttpPost]
-    public async Task<ActionResult<ProjectDto>> CreateProject(CreateProjectRequest request)
+    public async Task<ActionResult<ProjectDto>> CreateProject(CreateProjectRequest request, [FromQuery] Guid? organizationId = null)
     {
         var userIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userIdStr == null) return Unauthorized();
         var userId = Guid.Parse(userIdStr);
 
-        var project = await _projectService.CreateProjectAsync(request, userId);
-
-        return CreatedAtAction(nameof(GetProjects), new { id = project.Id }, project);
+        try
+        {
+            var project = await _projectService.CreateProjectAsync(request, userId, organizationId, useExplicitOrganization: organizationId.HasValue);
+            return CreatedAtAction(nameof(GetProjects), new { id = project.Id }, project);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new ErrorResponse { Error = "conflict", Message = ex.Message });
+        }
     }
 }

@@ -43,6 +43,16 @@ namespace WATR.Shared.Json;
 [JsonSerializable(typeof(TaskSearchResultDto))]
 [JsonSerializable(typeof(List<TaskSearchResultDto>))]
 [JsonSerializable(typeof(WatrStatusDto))]
+[JsonSerializable(typeof(OrganizationDto))]
+[JsonSerializable(typeof(List<OrganizationDto>))]
+[JsonSerializable(typeof(CreateOrganizationRequest))]
+[JsonSerializable(typeof(SelectOrganizationRequest))]
+[JsonSerializable(typeof(OrganizationMemberDto))]
+[JsonSerializable(typeof(List<OrganizationMemberDto>))]
+[JsonSerializable(typeof(CreateOrganizationInviteRequest))]
+[JsonSerializable(typeof(OrganizationInviteDto))]
+[JsonSerializable(typeof(List<OrganizationInviteDto>))]
+[JsonSerializable(typeof(InvitePreviewDto))]
 public partial class AppJsonContext : JsonSerializerContext
 {
 }

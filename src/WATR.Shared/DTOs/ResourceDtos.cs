@@ -8,6 +8,7 @@ public class ProjectDto
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public Guid CreatedByUserId { get; set; }
+    public Guid? OrganizationId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public List<string> TaskTypes { get; set; } = new();
@@ -173,6 +174,64 @@ public class WatrStatusDto
     public string? LocalProject { get; set; }
     public string? DefaultProject { get; set; }
     public string? ActiveProject { get; set; }
+}
+
+public class OrganizationDto
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public OrganizationRole Role { get; set; }
+    public Guid CreatedByUserId { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public int MemberCount { get; set; }
+}
+
+public class CreateOrganizationRequest
+{
+    public string Name { get; set; } = string.Empty;
+}
+
+public class SelectOrganizationRequest
+{
+    public Guid? OrganizationId { get; set; }
+}
+
+public class OrganizationMemberDto
+{
+    public Guid UserId { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public OrganizationRole Role { get; set; }
+    public DateTime JoinedAt { get; set; }
+}
+
+public class CreateOrganizationInviteRequest
+{
+    public int ExpiresInDays { get; set; } = 7;
+    public int? MaxUses { get; set; }
+}
+
+public class OrganizationInviteDto
+{
+    public Guid Id { get; set; }
+    public Guid OrganizationId { get; set; }
+    public string OrganizationName { get; set; } = string.Empty;
+    public string Token { get; set; } = string.Empty;
+    public string CreatedByDisplayName { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public int? MaxUses { get; set; }
+    public int UseCount { get; set; }
+    public bool IsActive { get; set; }
+}
+
+public class InvitePreviewDto
+{
+    public Guid OrganizationId { get; set; }
+    public string OrganizationName { get; set; } = string.Empty;
+    public bool IsValid { get; set; }
+    public string? InvalidReason { get; set; }
+    public bool IsAlreadyMember { get; set; }
 }
 
 
