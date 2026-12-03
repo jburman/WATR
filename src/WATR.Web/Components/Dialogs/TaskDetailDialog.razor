@@ -1,3 +1,4 @@
+@using Microsoft.AspNetCore.SignalR.Client
 @using WATR.Web.Services
 @using Markdig
 @inject TaskService TaskService
@@ -5,6 +6,8 @@
 @inject DialogService DialogService
 @inject NotificationService NotificationService
 @inject ProjectContextService ProjectContext
+@inject NavigationManager Navigation
+@implements IAsyncDisposable
 
 <RadzenStack Gap="1rem" Style="@(isNotesExpanded ? "padding: 1rem; flex: 1 1 0; min-height: 0; box-sizing: border-box;" : "padding: 1rem; flex: 0 0 auto;")">
     @if (task == null)
@@ -143,6 +146,12 @@
     private string tagsInput = "";
     private bool isNotesExpanded = false;
     private Guid currentUserId;
+    private HubConnection? hubConnection;
+    private bool isDisposed = false;
+    private TaskItemDto? loadedSnapshot;
+    private string loadedTagsInput = "";
+    private string? loadedAssigneeName = "";
+    private List<string> loadedSupersedesHandles = new();
 
     private bool IsDecision => string.Equals(task?.TaskType, "Decision", StringComparison.OrdinalIgnoreCase);
 
@@ -154,9 +163,7 @@
         task = await TaskService.GetTaskAsync(TaskId, currentUserId);
         if (task != null)
         {
-            assigneeName = task.AssignedToDisplayName ?? task.AssignedToName;
-            tagsInput = task.Tags != null ? string.Join(", ", task.Tags) : "";
-            selectedSupersedesHandles = task.SupersedesHandles?.ToList() ?? new List<string>();
+            ApplyLoadedState(task);
             try
             {
                 var membersTask = ProjectService.GetProjectMembersAsync(task.ProjectId, currentUserId);
@@ -175,7 +182,115 @@
             {
                 NotificationService.Notify(NotificationSeverity.Error, "Error", $"Failed to load assignment data: {ex.Message}");
             }
+
+            await StartRealtimeUpdatesAsync(task.ProjectId);
         }
+    }
+
+    private void ApplyLoadedState(TaskItemDto latest)
+    {
+        assigneeName = latest.AssignedToDisplayName ?? latest.AssignedToName;
+        tagsInput = latest.Tags != null ? string.Join(", ", latest.Tags) : "";
+        selectedSupersedesHandles = latest.SupersedesHandles?.ToList() ?? new List<string>();
+        CaptureSnapshot(latest);
+    }
+
+    private void CaptureSnapshot(TaskItemDto source)
+    {
+        loadedSnapshot = new TaskItemDto
+        {
+            Id = source.Id,
+            ProjectId = source.ProjectId,
+            Title = source.Title,
+            Body = source.Body,
+            TaskHandle = source.TaskHandle,
+            TaskType = source.TaskType,
+            Status = source.Status,
+            Priority = source.Priority,
+            SupersededByHandle = source.SupersededByHandle
+        };
+        loadedAssigneeName = source.AssignedToDisplayName ?? source.AssignedToName;
+        loadedTagsInput = source.Tags != null ? string.Join(", ", source.Tags) : "";
+        loadedSupersedesHandles = source.SupersedesHandles?.ToList() ?? new List<string>();
+    }
+
+    private async Task StartRealtimeUpdatesAsync(Guid projectId)
+    {
+        try
+        {
+            hubConnection = new HubConnectionBuilder()
+                .WithUrl(Navigation.ToAbsoluteUri("/hubs/tasks"))
+                .WithAutomaticReconnect()
+                .Build();
+
+            hubConnection.On<Guid>("NoteAdded", changedTaskId => HandleRealtimeEventAsync(changedTaskId, notesOnly: true));
+            hubConnection.On<Guid>("TaskUpdated", changedTaskId => HandleRealtimeEventAsync(changedTaskId, notesOnly: false));
+            hubConnection.On<Guid, Guid>("TaskClaimed", (changedTaskId, _) => HandleRealtimeEventAsync(changedTaskId, notesOnly: false));
+            hubConnection.On<Guid>("TaskReleased", changedTaskId => HandleRealtimeEventAsync(changedTaskId, notesOnly: false));
+
+            hubConnection.Reconnected += async _ =>
+            {
+                if (!isDisposed && hubConnection is not null)
+                {
+                    await hubConnection.InvokeAsync("JoinProject", projectId.ToString());
+                }
+            };
+
+            await hubConnection.StartAsync();
+            await hubConnection.InvokeAsync("JoinProject", projectId.ToString());
+        }
+        catch
+        {
+            // Real-time updates are best-effort; dialog still functions without SignalR
+        }
+    }
+
+    private Task HandleRealtimeEventAsync(Guid changedTaskId, bool notesOnly)
+    {
+        if (isDisposed || changedTaskId != TaskId)
+        {
+            return Task.CompletedTask;
+        }
+
+        return InvokeAsync(async () =>
+        {
+            if (isDisposed || task == null) return;
+
+            try
+            {
+                var latest = await TaskService.GetTaskAsync(TaskId, currentUserId);
+                if (latest == null || isDisposed) return;
+
+                task.Notes = latest.Notes;
+                task.UpdatedAt = latest.UpdatedAt;
+
+                if (!notesOnly && loadedSnapshot != null)
+                {
+                    // Merge incoming task field updates without overwriting unsaved user edits
+                    if (task.Title == loadedSnapshot.Title) task.Title = latest.Title;
+                    if (task.Body == loadedSnapshot.Body) task.Body = latest.Body;
+                    if (task.TaskHandle == loadedSnapshot.TaskHandle) task.TaskHandle = latest.TaskHandle;
+                    if (task.TaskType == loadedSnapshot.TaskType) task.TaskType = latest.TaskType;
+                    if (task.Status == loadedSnapshot.Status) task.Status = latest.Status;
+                    if (task.Priority == loadedSnapshot.Priority) task.Priority = latest.Priority;
+                    if (task.SupersededByHandle == loadedSnapshot.SupersededByHandle) task.SupersededByHandle = latest.SupersededByHandle;
+                    if (assigneeName == loadedAssigneeName) assigneeName = latest.AssignedToDisplayName ?? latest.AssignedToName;
+                    if (tagsInput == loadedTagsInput) tagsInput = latest.Tags != null ? string.Join(", ", latest.Tags) : "";
+                    if (selectedSupersedesHandles.SequenceEqual(loadedSupersedesHandles, StringComparer.OrdinalIgnoreCase))
+                    {
+                        selectedSupersedesHandles = latest.SupersedesHandles?.ToList() ?? new List<string>();
+                    }
+
+                    CaptureSnapshot(latest);
+                }
+
+                StateHasChanged();
+            }
+            catch
+            {
+                // Ignore transient refresh errors
+            }
+        });
     }
 
     void MarkObsolete()
@@ -245,12 +360,35 @@
         {
             await TaskService.AddNoteAsync(task.Id, newNoteContent, currentUserId);
             newNoteContent = "";
-            task = await TaskService.GetTaskAsync(TaskId, currentUserId); // Refresh
+            var latest = await TaskService.GetTaskAsync(TaskId, currentUserId);
+            if (latest != null)
+            {
+                task.Notes = latest.Notes;
+                task.UpdatedAt = latest.UpdatedAt;
+            }
             StateHasChanged();
         }
         catch (Exception ex)
         {
             NotificationService.Notify(NotificationSeverity.Error, "Error", ex.Message);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        isDisposed = true;
+        if (hubConnection is not null)
+        {
+            try
+            {
+                if (task != null && hubConnection.State == HubConnectionState.Connected)
+                {
+                    await hubConnection.InvokeAsync("LeaveProject", task.ProjectId.ToString());
+                }
+            }
+            catch { }
+
+            await hubConnection.DisposeAsync();
         }
     }
 }
