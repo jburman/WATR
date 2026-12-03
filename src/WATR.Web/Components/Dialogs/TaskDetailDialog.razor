@@ -6,72 +6,86 @@
 @inject NotificationService NotificationService
 @inject ProjectContextService ProjectContext
 
-<RadzenStack Gap="1rem" Style="padding: 1rem;">
+<RadzenStack Gap="1rem" Style="@(isNotesExpanded ? "padding: 1rem; flex: 1 1 0; min-height: 0; box-sizing: border-box;" : "padding: 1rem; flex: 0 0 auto;")">
     @if (task == null)
     {
         <RadzenProgressBar Circular="true" Value="100" />
     }
     else
     {
-        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween">
-            <RadzenTextBox @bind-Value="task.Title" Style="width: 60%; font-size: 1.5rem;" />
-            <RadzenStack Orientation="Orientation.Horizontal" Gap="0.5rem" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap">
+        @if (!isNotesExpanded)
+        {
+            <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween">
+                <RadzenTextBox @bind-Value="task.Title" Style="width: 60%; font-size: 1.5rem;" />
+                <RadzenStack Orientation="Orientation.Horizontal" Gap="0.5rem" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap">
+                    @if (IsDecision)
+                    {
+                        <RadzenBadge BadgeStyle="BadgeStyle.Secondary" Text="Decision" />
+                        @if (task.Status != TaskItemStatus.Obsolete)
+                        {
+                            <RadzenButton Text="Mark Obsolete" Icon="history" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Warning" Click="@MarkObsolete" />
+                        }
+                    }
+                    else
+                    {
+                        @if (assigneeOptions != null)
+                        {
+                            <RadzenAutoComplete Data="@assigneeOptions" @bind-Value="assigneeName" Placeholder="Assigned To" Style="width: 180px;" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive" />
+                        }
+                        @if (ProjectContext.SelectedProject != null)
+                        {
+                            <RadzenDropDown TValue="string" Data="@(ProjectContext.SelectedProject.GetTaskSubTypes())" @bind-Value="task.TaskType" Placeholder="Sub-Type" Style="width: 130px;" />
+                        }
+                        <RadzenDropDown TValue="TaskPriority" Data="@(Enum.GetValues<TaskPriority>())" @bind-Value="task.Priority" Style="width: 120px;" />
+                    }
+                    <RadzenDropDown TValue="TaskItemStatus" Data="@(Enum.GetValues<TaskItemStatus>())" @bind-Value="task.Status" Style="width: 150px;" />
+                </RadzenStack>
+            </RadzenStack>
+
+            <RadzenStack Orientation="Orientation.Horizontal" Gap="1rem" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap">
+                <RadzenFormField Text="Tags (comma-separated)" Style="flex: 1; min-width: 220px;">
+                    <RadzenTextBox @bind-Value="tagsInput" Placeholder="e.g. auth, sqlite" />
+                </RadzenFormField>
+                <RadzenFormField Text="Handle" Style="width: 280px;">
+                    <RadzenTextBox Value="@(task.TaskHandle ?? string.Empty)" ReadOnly="true" Style="width: 100%; font-family: monospace;" />
+                </RadzenFormField>
                 @if (IsDecision)
                 {
-                    <RadzenBadge BadgeStyle="BadgeStyle.Secondary" Text="Decision" />
-                    @if (task.Status != TaskItemStatus.Obsolete)
-                    {
-                        <RadzenButton Text="Mark Obsolete" Icon="history" Size="ButtonSize.Small" ButtonStyle="ButtonStyle.Warning" Click="@MarkObsolete" />
-                    }
+                    <RadzenFormField Text="Supersedes (Previous Decisions)" Style="flex: 1; min-width: 260px;">
+                        <RadzenDropDown TValue="IEnumerable<string>" @bind-Value="selectedSupersedesHandles" Data="@otherProjectDecisions"
+                                        TextProperty="TaskHandle" ValueProperty="TaskHandle" Multiple="true" Chips="true" AllowClear="true"
+                                        Placeholder="Select decisions superseded by this one..." />
+                    </RadzenFormField>
+                    <RadzenFormField Text="Superseded By Handle" Style="width: 220px;">
+                        <RadzenTextBox @bind-Value="task.SupersededByHandle" Placeholder="e.g. 45-new-adr" />
+                    </RadzenFormField>
                 }
-                else
-                {
-                    @if (assigneeOptions != null)
-                    {
-                        <RadzenAutoComplete Data="@assigneeOptions" @bind-Value="assigneeName" Placeholder="Assigned To" Style="width: 180px;" FilterCaseSensitivity="FilterCaseSensitivity.CaseInsensitive" />
-                    }
-                    @if (ProjectContext.SelectedProject != null)
-                    {
-                        <RadzenDropDown TValue="string" Data="@(ProjectContext.SelectedProject.GetTaskSubTypes())" @bind-Value="task.TaskType" Placeholder="Sub-Type" Style="width: 130px;" />
-                    }
-                    <RadzenDropDown TValue="TaskPriority" Data="@(Enum.GetValues<TaskPriority>())" @bind-Value="task.Priority" Style="width: 120px;" />
-                }
-                <RadzenDropDown TValue="TaskItemStatus" Data="@(Enum.GetValues<TaskItemStatus>())" @bind-Value="task.Status" Style="width: 150px;" />
             </RadzenStack>
+
+            <RadzenTabs>
+                <Tabs>
+                    <RadzenTabsItem Text="View">
+                        <div class="rz-p-4 rz-border-radius-1 rz-background-color-neutral-100" style="min-height: 200px; max-height: 400px; overflow-y: auto;">
+                            @((MarkupString)Markdown.ToHtml(task.Body ?? ""))
+                        </div>
+                    </RadzenTabsItem>
+                    <RadzenTabsItem Text="Edit">
+                        <RadzenTextArea @bind-Value="task.Body" Style="width: 100%; height: 300px; font-family: monospace;" />
+                    </RadzenTabsItem>
+                </Tabs>
+            </RadzenTabs>
+        }
+
+        <RadzenStack Orientation="Orientation.Horizontal" AlignItems="AlignItems.Center" JustifyContent="JustifyContent.SpaceBetween" class="@(isNotesExpanded ? "" : "rz-mt-4")">
+            <RadzenText TextStyle="TextStyle.H6" class="rz-m-0">Notes (@task.Notes.Count)</RadzenText>
+            <RadzenButton Text="@(isNotesExpanded ? "Collapse" : "Expand")"
+                          Icon="@(isNotesExpanded ? "close_fullscreen" : "open_in_full")"
+                          Size="ButtonSize.ExtraSmall"
+                          Variant="Variant.Outlined"
+                          ButtonStyle="ButtonStyle.Secondary"
+                          Click="@ToggleNotesExpanded" />
         </RadzenStack>
-
-        <RadzenStack Orientation="Orientation.Horizontal" Gap="1rem" AlignItems="AlignItems.Center" Wrap="FlexWrap.Wrap">
-            <RadzenFormField Text="Tags (comma-separated)" Style="flex: 1; min-width: 220px;">
-                <RadzenTextBox @bind-Value="tagsInput" Placeholder="e.g. auth, sqlite" />
-            </RadzenFormField>
-            @if (IsDecision)
-            {
-                <RadzenFormField Text="Supersedes (Previous Decisions)" Style="flex: 1; min-width: 260px;">
-                    <RadzenDropDown TValue="IEnumerable<string>" @bind-Value="selectedSupersedesHandles" Data="@otherProjectDecisions"
-                                    TextProperty="TaskHandle" ValueProperty="TaskHandle" Multiple="true" Chips="true" AllowClear="true"
-                                    Placeholder="Select decisions superseded by this one..." />
-                </RadzenFormField>
-                <RadzenFormField Text="Superseded By Handle" Style="width: 220px;">
-                    <RadzenTextBox @bind-Value="task.SupersededByHandle" Placeholder="e.g. 45-new-adr" />
-                </RadzenFormField>
-            }
-        </RadzenStack>
-
-        <RadzenTabs>
-            <Tabs>
-                <RadzenTabsItem Text="View">
-                    <div class="rz-p-4 rz-border-radius-1 rz-background-color-neutral-100" style="min-height: 200px; max-height: 400px; overflow-y: auto;">
-                        @((MarkupString)Markdown.ToHtml(task.Body ?? ""))
-                    </div>
-                </RadzenTabsItem>
-                <RadzenTabsItem Text="Edit">
-                    <RadzenTextArea @bind-Value="task.Body" Style="width: 100%; height: 300px; font-family: monospace;" />
-                </RadzenTabsItem>
-            </Tabs>
-        </RadzenTabs>
-
-        <RadzenText TextStyle="TextStyle.H6" class="rz-mt-4">Notes</RadzenText>
-        <RadzenStack Gap="0.5rem" Style="max-height: 200px; overflow-y: auto; min-height: 50px;">
+        <RadzenStack Gap="0.5rem" Style="@(isNotesExpanded ? "flex: 1 1 0; min-height: 0; overflow-y: auto;" : "max-height: 200px; overflow-y: auto; min-height: 50px;")">
             @if (task.Notes.Any())
             {
                 @foreach (var note in task.Notes.OrderByDescending(n => n.CreatedAt))
@@ -127,6 +141,7 @@
     private string newNoteContent = "";
     private string? assigneeName = "";
     private string tagsInput = "";
+    private bool isNotesExpanded = false;
     private Guid currentUserId;
 
     private bool IsDecision => string.Equals(task?.TaskType, "Decision", StringComparison.OrdinalIgnoreCase);
@@ -167,6 +182,11 @@
     {
         if (task == null) return;
         task.Status = TaskItemStatus.Obsolete;
+    }
+
+    void ToggleNotesExpanded()
+    {
+        isNotesExpanded = !isNotesExpanded;
     }
 
     async Task SaveTask()

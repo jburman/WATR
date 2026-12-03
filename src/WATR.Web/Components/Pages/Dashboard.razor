@@ -61,7 +61,7 @@
                                         @t.Id.ToString()[..8]
                                     </Template>
                                 </RadzenDataGridColumn>
-                                <RadzenDataGridColumn TItem="TaskItemSummaryDto" Property="TaskHandle" Title="Handle" Width="140px" />
+                                <RadzenDataGridColumn TItem="TaskItemSummaryDto" Property="TaskHandle" Title="Handle" Width="280px" />
                                 <RadzenDataGridColumn TItem="TaskItemSummaryDto" Property="TaskType" Title="Sub-Type" Width="120px" />
                                 <RadzenDataGridColumn TItem="TaskItemSummaryDto" Property="Title" Title="Title" />
                                 <RadzenDataGridColumn TItem="TaskItemSummaryDto" Property="Status" Title="Status" Width="150px">
@@ -434,8 +434,8 @@
         }
 
         var result = await DialogService.OpenAsync<TaskDetailDialog>(title,
-            new Dictionary<string, object> { { "TaskId", t.Id } },
-            new DialogOptions { Width = "80vw", Height = "80vh" });
+            new Dictionary<string, object?> { { "TaskId", t.Id } },
+            new DialogOptions { Width = "80vw", Height = "80vh", CssClass = "task-detail-dialog" });
 
         if (result == true)
         {
@@ -450,7 +450,7 @@
         var subTypes = ProjectContext.SelectedProject.GetTaskSubTypes();
         var result = await DialogService.OpenAsync<NewTaskDialog>(
             "Create New Task",
-            new Dictionary<string, object>
+            new Dictionary<string, object?>
             {
                 { "ProjectId", ProjectContext.SelectedProject.Id },
                 { "UserId", currentUserId },
@@ -470,7 +470,7 @@
 
         var result = await DialogService.OpenAsync<NewDecisionDialog>(
             "Record New Decision",
-            new Dictionary<string, object>
+            new Dictionary<string, object?>
             {
                 { "ProjectId", ProjectContext.SelectedProject.Id },
                 { "UserId", currentUserId },

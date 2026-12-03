@@ -270,4 +270,12 @@ h1:focus {
 
 #components-reconnect-modal.components-reconnect-resume-failed button.components-resume-failed-visible {
     display: inline-flex !important;
+}
+
+/* Allow TaskDetailDialog content to stretch to full dialog height when Notes is expanded */
+.task-detail-dialog .rz-dialog-content {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
 }
