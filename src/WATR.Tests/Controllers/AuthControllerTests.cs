@@ -266,4 +266,36 @@ public class AuthControllerTests : ControllerTestBase
             new RefreshTokenRequest { RefreshToken = rawToken });
         Assert.Equal(HttpStatusCode.Unauthorized, refreshResp.StatusCode);
     }
+
+    [Fact]
+    public async Task PassKeyService_SameScopedInstance_ReadsFreshLastUsedAtAcrossExternalUpdates()
+    {
+        var user = await CreateUserAndAuthenticateAsync();
+        var seeded = await SeedPassKeyAsync(user.Id, "Desktop");
+
+        // Simulate a long-lived Blazor Server circuit holding one scoped PassKeyService instance
+        using var circuitScope = _factory.Services.CreateScope();
+        var passKeyService = circuitScope.ServiceProvider.GetRequiredService<PassKeyService>();
+
+        var before = await passKeyService.GetUserPassKeysAsync(user.Id);
+        Assert.Single(before);
+        Assert.Null(before[0].LastUsedAt);
+
+        // Simulate a passkey login on another request updating LastUsedAt in SQLite
+        var expectedUsedAt = new DateTime(2026, 12, 3, 13, 30, 0, DateTimeKind.Utc);
+        using (var loginScope = _factory.Services.CreateScope())
+        {
+            var dbFactory = loginScope.ServiceProvider.GetRequiredService<IDbContextFactory<WatrDbContext>>();
+            using var db = await dbFactory.CreateDbContextAsync();
+            var pk = await db.UserPassKeys.FirstAsync(p => p.Id == seeded.Id);
+            pk.LastUsedAt = expectedUsedAt;
+            await db.SaveChangesAsync();
+        }
+
+        // Same circuit-scoped PassKeyService must return the updated LastUsedAt (not stale tracked entity)
+        var after = await passKeyService.GetUserPassKeysAsync(user.Id);
+        Assert.Single(after);
+        Assert.Equal(expectedUsedAt, after[0].LastUsedAt);
+        Assert.Equal(DateTimeKind.Utc, after[0].LastUsedAt!.Value.Kind);
+    }
 }

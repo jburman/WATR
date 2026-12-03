@@ -18,12 +18,12 @@ public enum DeletePassKeyResult
 public class PassKeyService
 {
     private readonly IFido2 _fido2;
-    private readonly WatrDbContext _db;
+    private readonly IDbContextFactory<WatrDbContext> _dbFactory;
 
-    public PassKeyService(IFido2 fido2, WatrDbContext db)
+    public PassKeyService(IFido2 fido2, IDbContextFactory<WatrDbContext> dbFactory)
     {
         _fido2 = fido2;
-        _db = db;
+        _dbFactory = dbFactory;
     }
 
     public CredentialCreateOptions MakeCredentialOptions(User user, List<PublicKeyCredentialDescriptor> existingKeys)
@@ -64,10 +64,12 @@ public class PassKeyService
             throw new Exception("Failed to verify credential");
         }
 
+        using var db = await _dbFactory.CreateDbContextAsync();
+
         var sanitizedName = NormalizeName(name);
         if (string.IsNullOrEmpty(sanitizedName))
         {
-            var existingCount = await _db.UserPassKeys.CountAsync(pk => pk.UserId == user.Id);
+            var existingCount = await db.UserPassKeys.CountAsync(pk => pk.UserId == user.Id);
             sanitizedName = $"Passkey {existingCount + 1}";
         }
 
@@ -83,15 +85,17 @@ public class PassKeyService
             CreatedAt = DateTime.UtcNow
         };
 
-        _db.UserPassKeys.Add(passKey);
-        await _db.SaveChangesAsync();
+        db.UserPassKeys.Add(passKey);
+        await db.SaveChangesAsync();
 
         return passKey;
     }
 
     public async Task<List<PassKeyDto>> GetUserPassKeysAsync(Guid userId)
     {
-        var passKeys = await _db.UserPassKeys
+        using var db = await _dbFactory.CreateDbContextAsync();
+        var passKeys = await db.UserPassKeys
+            .AsNoTracking()
             .Where(pk => pk.UserId == userId)
             .OrderBy(pk => pk.CreatedAt)
             .ToListAsync();
@@ -101,15 +105,17 @@ public class PassKeyService
             {
                 Id = pk.Id,
                 Name = string.IsNullOrWhiteSpace(pk.Name) ? $"Passkey {idx + 1}" : pk.Name,
-                CreatedAt = pk.CreatedAt,
-                LastUsedAt = pk.LastUsedAt
+                CreatedAt = pk.CreatedAt == default ? default : DateTime.SpecifyKind(pk.CreatedAt, DateTimeKind.Utc),
+                LastUsedAt = pk.LastUsedAt.HasValue ? DateTime.SpecifyKind(pk.LastUsedAt.Value, DateTimeKind.Utc) : null
             })
             .ToList();
     }
 
     public async Task<CredentialCreateOptions> MakeAddCredentialOptionsAsync(Guid userId)
     {
-        var user = await _db.Users
+        using var db = await _dbFactory.CreateDbContextAsync();
+        var user = await db.Users
+            .AsNoTracking()
             .Include(u => u.PassKeys)
             .FirstOrDefaultAsync(u => u.Id == userId);
 
@@ -127,7 +133,8 @@ public class PassKeyService
 
     public async Task<PassKeyDto> AddPassKeyAsync(Guid userId, AuthenticatorAttestationRawResponse response, CredentialCreateOptions options, string? name = null)
     {
-        var user = await _db.Users.FindAsync(userId);
+        using var db = await _dbFactory.CreateDbContextAsync();
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
         if (user == null)
         {
             throw new InvalidOperationException("User not found.");
@@ -145,7 +152,8 @@ public class PassKeyService
 
     public async Task<DeletePassKeyResult> DeletePassKeyAsync(Guid userId, Guid passKeyId)
     {
-        var passKeys = await _db.UserPassKeys
+        using var db = await _dbFactory.CreateDbContextAsync();
+        var passKeys = await db.UserPassKeys
             .Where(pk => pk.UserId == userId)
             .ToListAsync();
 
@@ -160,15 +168,17 @@ public class PassKeyService
             return DeletePassKeyResult.LastPassKeyNotAllowed;
         }
 
-        _db.UserPassKeys.Remove(target);
-        await _db.SaveChangesAsync();
+        db.UserPassKeys.Remove(target);
+        await db.SaveChangesAsync();
         return DeletePassKeyResult.Deleted;
     }
 
     public async Task<AssertionOptions> MakeAssertionOptionsAsync(string email)
     {
+        using var db = await _dbFactory.CreateDbContextAsync();
         var normalizedEmail = email.Trim().ToLowerInvariant();
-        var user = await _db.Users
+        var user = await db.Users
+            .AsNoTracking()
             .Include(u => u.PassKeys)
             .FirstOrDefaultAsync(u => u.Email.ToLower() == normalizedEmail);
 
@@ -190,9 +200,10 @@ public class PassKeyService
 
     public async Task<User> VerifyAssertionAsync(AuthenticatorAssertionRawResponse response, AssertionOptions options)
     {
+        using var db = await _dbFactory.CreateDbContextAsync();
         byte[] credentialId = response.RawId;
         
-        var passKey = await _db.UserPassKeys
+        var passKey = await db.UserPassKeys
             .Include(pk => pk.User)
             .FirstOrDefaultAsync(pk => pk.CredentialId == credentialId);
 
@@ -218,7 +229,7 @@ public class PassKeyService
         // Update counter
         passKey.SignatureCounter = success.SignCount;
         passKey.LastUsedAt = DateTime.UtcNow;
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         return passKey.User;
     }
