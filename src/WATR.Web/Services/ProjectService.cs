@@ -110,11 +110,11 @@ public class ProjectService
                 .AnyAsync(m => m.OrganizationId == organizationId.Value && m.UserId == userId);
             if (!isMember) return new List<ProjectDto>();
 
-            query = db.Projects.AsNoTracking().Where(p => p.OrganizationId == organizationId.Value);
+            query = db.Projects.AsNoTracking().Include(p => p.Organization).Where(p => p.OrganizationId == organizationId.Value);
         }
         else
         {
-            query = db.Projects.AsNoTracking().Where(p => p.OrganizationId == null && p.CreatedByUserId == userId);
+            query = db.Projects.AsNoTracking().Include(p => p.Organization).Where(p => p.OrganizationId == null && p.CreatedByUserId == userId);
         }
 
         var projects = await query
@@ -131,7 +131,7 @@ public class ProjectService
         var hasAccess = await HasProjectAccessAsync(db, projectId, userId);
         if (!hasAccess) return null;
 
-        var p = await db.Projects.AsNoTracking().FirstOrDefaultAsync(x => x.Id == projectId);
+        var p = await db.Projects.AsNoTracking().Include(x => x.Organization).FirstOrDefaultAsync(x => x.Id == projectId);
         if (p == null) return null;
 
         return MapToDto(p);
@@ -146,15 +146,16 @@ public class ProjectService
             throw new UnauthorizedAccessException("User is not an admin of this project.");
         }
 
-        var project = await db.Projects.FindAsync(projectId);
+        var project = await db.Projects.Include(p => p.Organization).FirstOrDefaultAsync(p => p.Id == projectId);
         if (project == null) throw new Exception("Project not found");
 
         // Validate name uniqueness within the project's organization (or creator's personal projects)
-        if (project.Name != request.Name)
+        var normalizedName = request.Name.Trim().ToLowerInvariant();
+        if (!project.Name.Equals(request.Name.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             var exists = project.OrganizationId.HasValue
-                ? await db.Projects.AnyAsync(p => p.OrganizationId == project.OrganizationId && p.Name == request.Name && p.Id != projectId)
-                : await db.Projects.AnyAsync(p => p.OrganizationId == null && p.CreatedByUserId == project.CreatedByUserId && p.Name == request.Name && p.Id != projectId);
+                ? await db.Projects.AnyAsync(p => p.OrganizationId == project.OrganizationId && p.Name.ToLower() == normalizedName && p.Id != projectId)
+                : await db.Projects.AnyAsync(p => p.OrganizationId == null && p.CreatedByUserId == project.CreatedByUserId && p.Name.ToLower() == normalizedName && p.Id != projectId);
             if (exists) throw new Exception("Project name already exists.");
         }
 
@@ -193,32 +194,51 @@ public class ProjectService
         return MapToDto(project);
     }
 
-    public async Task<PaginatedResponse<ProjectDto>> GetUserProjectsPaginatedAsync(Guid userId, int page, int pageSize, Guid? organizationId = null)
+    public async Task<PaginatedResponse<ProjectDto>> GetUserProjectsPaginatedAsync(Guid userId, int page, int pageSize, Guid? organizationId = null, bool allOrganizations = false)
     {
         using var db = await _dbFactory.CreateDbContextAsync();
-        var targetOrgId = organizationId ?? await OrganizationService.ResolveActiveOrganizationIdAsync(db, userId);
 
         IQueryable<Project> query;
-        if (targetOrgId.HasValue)
+        if (allOrganizations && !organizationId.HasValue)
         {
-            var isMember = await db.OrganizationMembers
-                .AnyAsync(m => m.OrganizationId == targetOrgId.Value && m.UserId == userId);
-            if (!isMember)
-            {
-                return new PaginatedResponse<ProjectDto>
-                {
-                    Items = new List<ProjectDto>(),
-                    Page = page,
-                    PageSize = pageSize,
-                    TotalCount = 0
-                };
-            }
+            var memberOrgIds = await db.OrganizationMembers
+                .AsNoTracking()
+                .Where(m => m.UserId == userId)
+                .Select(m => m.OrganizationId)
+                .ToListAsync();
 
-            query = db.Projects.AsNoTracking().Where(p => p.OrganizationId == targetOrgId.Value);
+            query = db.Projects
+                .AsNoTracking()
+                .Include(p => p.Organization)
+                .Where(p =>
+                    (p.OrganizationId != null && memberOrgIds.Contains(p.OrganizationId.Value)) ||
+                    (p.OrganizationId == null && p.CreatedByUserId == userId));
         }
         else
         {
-            query = db.Projects.AsNoTracking().Where(p => p.OrganizationId == null && p.CreatedByUserId == userId);
+            var targetOrgId = organizationId ?? await OrganizationService.ResolveActiveOrganizationIdAsync(db, userId);
+
+            if (targetOrgId.HasValue)
+            {
+                var isMember = await db.OrganizationMembers
+                    .AnyAsync(m => m.OrganizationId == targetOrgId.Value && m.UserId == userId);
+                if (!isMember)
+                {
+                    return new PaginatedResponse<ProjectDto>
+                    {
+                        Items = new List<ProjectDto>(),
+                        Page = page,
+                        PageSize = pageSize,
+                        TotalCount = 0
+                    };
+                }
+
+                query = db.Projects.AsNoTracking().Include(p => p.Organization).Where(p => p.OrganizationId == targetOrgId.Value);
+            }
+            else
+            {
+                query = db.Projects.AsNoTracking().Include(p => p.Organization).Where(p => p.OrganizationId == null && p.CreatedByUserId == userId);
+            }
         }
 
         var totalCount = await query.CountAsync();
@@ -258,9 +278,10 @@ public class ProjectService
             }
         }
 
+        var normalizedName = request.Name.Trim().ToLowerInvariant();
         var duplicateExists = targetOrgId.HasValue
-            ? await db.Projects.AnyAsync(p => p.OrganizationId == targetOrgId.Value && p.Name == request.Name)
-            : await db.Projects.AnyAsync(p => p.OrganizationId == null && p.CreatedByUserId == userId && p.Name == request.Name);
+            ? await db.Projects.AnyAsync(p => p.OrganizationId == targetOrgId.Value && p.Name.ToLower() == normalizedName)
+            : await db.Projects.AnyAsync(p => p.OrganizationId == null && p.CreatedByUserId == userId && p.Name.ToLower() == normalizedName);
         if (duplicateExists)
         {
             throw new InvalidOperationException("A project with that name already exists.");
@@ -269,7 +290,7 @@ public class ProjectService
         var project = new Project
         {
             Id = Guid.CreateVersion7(),
-            Name = request.Name,
+            Name = request.Name.Trim(),
             Description = request.Description,
             CreatedByUserId = userId,
             OrganizationId = targetOrgId,
@@ -286,6 +307,11 @@ public class ProjectService
 
         db.Projects.Add(project);
         await db.SaveChangesAsync();
+
+        if (targetOrgId.HasValue)
+        {
+            project.Organization = await db.Organizations.AsNoTracking().FirstOrDefaultAsync(o => o.Id == targetOrgId.Value);
+        }
 
         return MapToDto(project);
     }
@@ -388,6 +414,7 @@ public class ProjectService
         Description = p.Description,
         CreatedByUserId = p.CreatedByUserId,
         OrganizationId = p.OrganizationId,
+        OrganizationName = p.Organization?.Name,
         CreatedAt = p.CreatedAt,
         UpdatedAt = p.UpdatedAt,
         TaskTypes = NormalizeTaskTypes(p.TaskTypes, includeDefaultSubTypesWhenEmpty: true)

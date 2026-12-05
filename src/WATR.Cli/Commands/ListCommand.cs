@@ -26,6 +26,9 @@ public class ListCommand : AsyncCommand<ListCommand.Settings>
         [CommandOption("-p|--project <NAME>")]
         public string? ProjectName { get; set; }
 
+        [CommandOption("-o|--org <ORG>")]
+        public string? Organization { get; set; }
+
         [CommandOption("-s|--status <STATUS>")]
         public TaskItemStatus? Status { get; set; }
 
@@ -48,13 +51,18 @@ public class ListCommand : AsyncCommand<ListCommand.Settings>
             return 1;
         }
 
-        // Get project ID by name
-        var projects = await _api.GetAsync<PaginatedResponse<ProjectDto>>("api/v1/projects");
-        var project = projects.Items.FirstOrDefault(p => p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase));
-
-        if (project == null)
+        ProjectDto project;
+        try
         {
-            AnsiConsole.MarkupLine($"[red]Error: Project '{projectName}' not found.[/]");
+            project = await _projectContext.ResolveProjectDtoAsync(
+                settings.ProjectName,
+                settings.Organization,
+                searchAllOrgsIfUnspecified: !string.IsNullOrWhiteSpace(settings.ProjectName) && string.IsNullOrWhiteSpace(settings.Organization),
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            AnsiConsole.MarkupLine($"[red]Error: {ex.Message}[/]");
             return 3;
         }
 

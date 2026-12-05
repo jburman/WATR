@@ -17,13 +17,13 @@ public class ProjectsController : ApiControllerBase
     }
 
     [HttpGet]
-    public async Task<ActionResult<PaginatedResponse<ProjectDto>>> GetProjects(int page = 1, int pageSize = 20, [FromQuery] Guid? organizationId = null)
+    public async Task<ActionResult<PaginatedResponse<ProjectDto>>> GetProjects(int page = 1, int pageSize = 20, [FromQuery] Guid? organizationId = null, [FromQuery] bool allOrganizations = false)
     {
         var userIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (userIdStr == null) return Unauthorized();
         var userId = Guid.Parse(userIdStr);
 
-        var result = await _projectService.GetUserProjectsPaginatedAsync(userId, page, pageSize, organizationId);
+        var result = await _projectService.GetUserProjectsPaginatedAsync(userId, page, pageSize, organizationId, allOrganizations);
         return result;
     }
 

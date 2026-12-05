@@ -32,6 +32,10 @@ public class StatusCommand : AsyncCommand<StatusCommand.Settings>
 
             grid.AddRow("[grey]Server:[/]", config.ServerUrl);
             grid.AddRow("[grey]User:[/]", $"{user.DisplayName} ({user.Email})");
+            if (!string.IsNullOrWhiteSpace(localSettings?.OrganizationName))
+            {
+                grid.AddRow("[grey]Local Organization:[/]", localSettings.OrganizationName);
+            }
             grid.AddRow("[grey]Local Project:[/]", localSettings?.ProjectName ?? "[yellow]Not Set (in this dir)[/]");
 
             AnsiConsole.Write(new Panel(grid).Header("WATR Status").BorderColor(Color.Orange1));

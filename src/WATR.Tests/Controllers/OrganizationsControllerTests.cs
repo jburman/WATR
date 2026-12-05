@@ -254,4 +254,39 @@ public class OrganizationsControllerTests : ControllerTestBase
         Assert.Equal(2, orgContext.UserOrganizations.Count);
         Assert.Equal(org1.Id, orgContext.SelectedOrganization?.Id);
     }
+
+    [Fact]
+    public async Task ProjectNameUniqueness_DisallowsDuplicatesWithinOrg_AllowsSameNameAcrossOrgs_AndListsAllOrgs()
+    {
+        var (_, clientA) = await CreateAuthenticatedClientAsync("Alice");
+        using var _ = clientA;
+
+        var org1 = (await (await clientA.PostAsJsonAsync("api/v1/organizations", new CreateOrganizationRequest { Name = "Org Alpha" }))
+            .Content.ReadFromJsonAsync<OrganizationDto>())!;
+        var org2 = (await (await clientA.PostAsJsonAsync("api/v1/organizations", new CreateOrganizationRequest { Name = "Org Beta" }))
+            .Content.ReadFromJsonAsync<OrganizationDto>())!;
+
+        // Create "Backend" in Org Alpha
+        var p1Resp = await clientA.PostAsJsonAsync($"api/v1/projects?organizationId={org1.Id}", new CreateProjectRequest { Name = "Backend" });
+        Assert.Equal(HttpStatusCode.Created, p1Resp.StatusCode);
+        var p1 = (await p1Resp.Content.ReadFromJsonAsync<ProjectDto>())!;
+        Assert.Equal("Org Alpha", p1.OrganizationName);
+
+        // Duplicate name (even different casing) in the same org is rejected
+        var dupResp = await clientA.PostAsJsonAsync($"api/v1/projects?organizationId={org1.Id}", new CreateProjectRequest { Name = "backend" });
+        Assert.Equal(HttpStatusCode.Conflict, dupResp.StatusCode);
+
+        // Same project name in Org Beta succeeds
+        var p2Resp = await clientA.PostAsJsonAsync($"api/v1/projects?organizationId={org2.Id}", new CreateProjectRequest { Name = "Backend" });
+        Assert.Equal(HttpStatusCode.Created, p2Resp.StatusCode);
+        var p2 = (await p2Resp.Content.ReadFromJsonAsync<ProjectDto>())!;
+        Assert.Equal("Org Beta", p2.OrganizationName);
+
+        // allOrganizations=true returns both with OrganizationName populated
+        var allProjects = await clientA.GetFromJsonAsync<PaginatedResponse<ProjectDto>>("api/v1/projects?allOrganizations=true");
+        Assert.NotNull(allProjects);
+        Assert.Equal(2, allProjects!.Items.Count);
+        Assert.Contains(allProjects.Items, p => p.Id == p1.Id && p.OrganizationName == "Org Alpha");
+        Assert.Contains(allProjects.Items, p => p.Id == p2.Id && p.OrganizationName == "Org Beta");
+    }
 }

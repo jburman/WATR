@@ -9,6 +9,7 @@ public class ProjectDto
     public string Description { get; set; } = string.Empty;
     public Guid CreatedByUserId { get; set; }
     public Guid? OrganizationId { get; set; }
+    public string? OrganizationName { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public List<string> TaskTypes { get; set; } = new();
@@ -174,6 +175,8 @@ public class WatrStatusDto
     public string? LocalProject { get; set; }
     public string? DefaultProject { get; set; }
     public string? ActiveProject { get; set; }
+    public string? ActiveOrganization { get; set; }
+    public Guid? ActiveOrganizationId { get; set; }
 }
 
 public class OrganizationDto

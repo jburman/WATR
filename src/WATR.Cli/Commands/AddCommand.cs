@@ -33,6 +33,9 @@ public class AddCommand : AsyncCommand<AddCommand.Settings>
         [CommandOption("-p|--project <NAME>")]
         public string? ProjectName { get; set; }
 
+        [CommandOption("-o|--org <ORG>")]
+        public string? Organization { get; set; }
+
         [CommandOption("--priority <PRIORITY>")]
         public TaskPriority Priority { get; set; } = TaskPriority.None;
 
@@ -67,12 +70,18 @@ public class AddCommand : AsyncCommand<AddCommand.Settings>
             return 1;
         }
 
-        var projects = await _api.GetAsync<PaginatedResponse<ProjectDto>>("api/v1/projects");
-        var project = projects.Items.FirstOrDefault(p => p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase));
-
-        if (project == null)
+        ProjectDto project;
+        try
         {
-            AnsiConsole.MarkupLine($"[red]Error: Project '{projectName}' not found.[/]");
+            project = await _projectContext.ResolveProjectDtoAsync(
+                settings.ProjectName,
+                settings.Organization,
+                searchAllOrgsIfUnspecified: !string.IsNullOrWhiteSpace(settings.ProjectName) && string.IsNullOrWhiteSpace(settings.Organization),
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            AnsiConsole.MarkupLine($"[red]Error: {ex.Message}[/]");
             return 3;
         }
 

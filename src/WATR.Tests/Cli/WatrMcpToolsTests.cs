@@ -23,6 +23,7 @@ public class WatrMcpToolsTests
         string[] expectedToolNames =
         [
             "watr_status",
+            "watr_list_organizations",
             "watr_list_projects",
             "watr_create_project",
             "watr_update_project",
@@ -220,6 +221,112 @@ public class WatrMcpToolsTests
 
             await mcpTools.SearchTasksAsync("find tasks");
             Assert.Contains(capturedRequests, r => r.Method == HttpMethod.Get && r.PathAndQuery.Contains("/tasks/search?") && r.PathAndQuery.Contains("taskType=%21Decision"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SetProject_DisambiguatesDuplicateNamesAcrossOrganizations_AndPinsOrganizationInSettings()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "watr_org_disambig_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var configFile = Path.Combine(tempDir, "config.json");
+        var orgAlphaId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        var orgBetaId = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        var projAlphaId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var projBetaId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var capturedPaths = new List<string>();
+
+        try
+        {
+            var config = new ConfigService(configFile, tempDir);
+            config.Save(new ConfigData { ServerUrl = "http://localhost:5000" });
+
+            var mockHandler = new HttpMessageHandlerMock(req =>
+            {
+                var pathAndQuery = req.RequestUri?.PathAndQuery ?? string.Empty;
+                capturedPaths.Add(pathAndQuery);
+
+                if (pathAndQuery == "/api/v1/organizations")
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            $$"""[{"id":"{{orgAlphaId}}","name":"Org Alpha","role":1,"createdByUserId":"00000000-0000-0000-0000-000000000001","createdAt":"2026-10-16T00:00:00Z","memberCount":2},{"id":"{{orgBetaId}}","name":"Org Beta","role":0,"createdByUserId":"00000000-0000-0000-0000-000000000002","createdAt":"2026-10-16T00:00:00Z","memberCount":3}]""",
+                            System.Text.Encoding.UTF8,
+                            "application/json")
+                    };
+                }
+
+                if (pathAndQuery.Contains("allOrganizations=true"))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            $$"""{"items":[{"id":"{{projAlphaId}}","name":"API","description":"","organizationId":"{{orgAlphaId}}","organizationName":"Org Alpha","taskTypes":["Task","Decision"],"createdAt":"2026-10-16T00:00:00Z"},{"id":"{{projBetaId}}","name":"API","description":"","organizationId":"{{orgBetaId}}","organizationName":"Org Beta","taskTypes":["Task","Decision"],"createdAt":"2026-10-16T00:00:00Z"}],"page":1,"pageSize":100,"totalCount":2}""",
+                            System.Text.Encoding.UTF8,
+                            "application/json")
+                    };
+                }
+
+                if (pathAndQuery.Contains($"organizationId={orgBetaId}"))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            $$"""{"items":[{"id":"{{projBetaId}}","name":"API","description":"","organizationId":"{{orgBetaId}}","organizationName":"Org Beta","taskTypes":["Task","Decision"],"createdAt":"2026-10-16T00:00:00Z"}],"page":1,"pageSize":100,"totalCount":1}""",
+                            System.Text.Encoding.UTF8,
+                            "application/json")
+                    };
+                }
+
+                if (pathAndQuery.StartsWith($"/api/v1/projects/{projBetaId}/tasks", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(
+                            """{"items":[],"page":1,"pageSize":50,"totalCount":0}""",
+                            System.Text.Encoding.UTF8,
+                            "application/json")
+                    };
+                }
+
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            });
+
+            var httpClient = new HttpClient(mockHandler) { BaseAddress = new Uri("http://localhost:5000/") };
+            var api = new ApiClient(config, new TokenStore(Path.Combine(tempDir, "tokens.dat")), httpClient);
+            var projectContext = new ProjectContextHelper(config, api);
+            var mcpTools = new WatrMcpTools(api, config, projectContext);
+
+            // List organizations works
+            var orgs = await mcpTools.ListOrganizationsAsync();
+            Assert.Equal(2, orgs.Count);
+
+            // Setting ambiguous project without org throws clear disambiguation error
+            var ex = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => mcpTools.SetProjectAsync("API"));
+            Assert.Contains("Org Alpha", ex.Message);
+            Assert.Contains("Org Beta", ex.Message);
+
+            // Specifying organization succeeds and saves org ID/name to .watr/settings.json
+            var result = await mcpTools.SetProjectAsync("API", organization: "Org Beta");
+            Assert.Contains("Org Beta", result);
+
+            var saved = config.GetLocalSettings();
+            Assert.NotNull(saved);
+            Assert.Equal("API", saved!.ProjectName);
+            Assert.Equal(orgBetaId, saved.OrganizationId);
+            Assert.Equal("Org Beta", saved.OrganizationName);
+
+            // Subsequent task calls automatically scope to Org Beta's project
+            await mcpTools.ListTasksAsync();
+            Assert.Contains(capturedPaths, p => p.StartsWith($"/api/v1/projects/{projBetaId}/tasks", StringComparison.Ordinal));
         }
         finally
         {

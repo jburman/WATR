@@ -107,4 +107,6 @@ public class ConfigData
 public class LocalProjectSettings
 {
     public string ProjectName { get; set; } = string.Empty;
+    public Guid? OrganizationId { get; set; }
+    public string? OrganizationName { get; set; }
 }

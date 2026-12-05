@@ -7,37 +7,42 @@ namespace WATR.Cli.Commands;
 
 public class ProjectSetCommand : AsyncCommand<ProjectSetCommand.Settings>
 {
-    private readonly ApiClient _api;
-    private readonly ConfigService _config;
+    private readonly ProjectContextHelper _projectContext;
 
-    public ProjectSetCommand(ApiClient api, ConfigService config)
+    public ProjectSetCommand(ProjectContextHelper projectContext)
     {
-        _api = api;
-        _config = config;
+        _projectContext = projectContext;
     }
 
     public class Settings : CommandSettings
     {
         [CommandArgument(0, "<NAME>")]
         public string Name { get; set; } = string.Empty;
+
+        [CommandOption("-o|--org <ORG>")]
+        public string? Organization { get; set; }
     }
 
     public override async Task<int> ExecuteAsync(CommandContext context, Settings settings, CancellationToken cancellationToken)
     {
-        var projects = await _api.GetAsync<PaginatedResponse<ProjectDto>>("api/v1/projects");
-        var project = projects.Items.FirstOrDefault(p => p.Name.Equals(settings.Name, StringComparison.OrdinalIgnoreCase));
-
-        if (project == null)
+        try
         {
-            AnsiConsole.MarkupLine($"[red]Error: Project '{settings.Name}' not found.[/]");
+            var project = await _projectContext.ResolveProjectDtoAsync(
+                settings.Name,
+                settings.Organization,
+                searchAllOrgsIfUnspecified: string.IsNullOrWhiteSpace(settings.Organization),
+                cancellationToken: cancellationToken);
+
+            _projectContext.SaveWorkspaceProject(project);
+
+            var orgNote = string.IsNullOrWhiteSpace(project.OrganizationName) ? string.Empty : $" (org: {project.OrganizationName})";
+            AnsiConsole.MarkupLine($"[green]✅ Linked current directory to project: {project.Name}{orgNote}[/]");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            AnsiConsole.MarkupLine($"[red]Error: {ex.Message}[/]");
             return 3;
         }
-
-        var localSettings = _config.GetLocalSettings() ?? new LocalProjectSettings();
-        localSettings.ProjectName = project.Name;
-        _config.SaveLocalSettings(localSettings);
-
-        AnsiConsole.MarkupLine($"[green]✅ Linked current directory to project: {project.Name}[/]");
-        return 0;
     }
 }

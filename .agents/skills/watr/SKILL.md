@@ -104,10 +104,11 @@ Always prefer calling MCP tools when the `watr` MCP server is connected. All tas
 | Tool Name | Parameters (`*` = required) | Description |
 | :--- | :--- | :--- |
 | `watr_status` | *(none)* | Returns `serverUrl`, `userDisplayName`, `userEmail`, and `activeProject`. |
-| `watr_list_projects` | `page?` (1), `pageSize?` (50) | Lists all projects accessible to the authenticated user. |
-| `watr_create_project` | `name*`, `description?`, `taskTypes?` | Creates a new project (`Task` and `Decision` are always included, plus any comma-separated custom `taskTypes` such as `"Epic,Bug"`) and binds it to `.watr/settings.json`. |
-| `watr_update_project` | `name?`, `description?`, `taskTypes?`, `project?` | Updates a project's name, description, or custom task sub-types (`Task` and `Decision` are always preserved). |
-| `watr_set_project` | `project*` | Links the current workspace directory (`.watr/settings.json`) to `project`. |
+| `watr_list_organizations` | *(none)* | Lists all organizations the authenticated user belongs to. |
+| `watr_list_projects` | `organization?`, `allOrganizations?` (false), `page?` (1), `pageSize?` (50) | Lists projects in the active organization, a specific `organization` (name or ID), or across all organizations. |
+| `watr_create_project` | `name*`, `description?`, `taskTypes?`, `organization?` | Creates a new project (`Task` and `Decision` are always included, plus any comma-separated custom `taskTypes` such as `"Epic,Bug"`) in the target/active organization and binds it to `.watr/settings.json`. |
+| `watr_update_project` | `taskTypes?`, `description?`, `newName?`, `project?`, `organization?` | Updates a project's name, description, or custom task sub-types (`Task` and `Decision` are always preserved). |
+| `watr_set_project` | `project*`, `organization?` | Links the current workspace directory (`.watr/settings.json`) to `project` (storing `organizationId`/`organizationName`; pass `organization` to disambiguate when multiple orgs share a project name). |
 | `watr_list_tasks` | `project?`, `status?`, `priority?`, `taskType?`, `tag?`, `assignedTo?`, `page?`, `pageSize?` | Lists tasks (defaults `taskType` to `!Decision`). Filter `status` (`Open`, `InProgress`, `Completed`, `Blocked`, `Cancelled`, `Obsolete`), `priority` (`None`, `Low`, `Medium`, `High`, `Critical`), `taskType` (`Task`, `Epic`, `Bug`), `tag`, or `assignedTo` (`"me"`). |
 | `watr_search_tasks` | `query*`, `project?`, `status?`, `taskType?`, `tag?`, `top?` (10), `minScore?` (0.25) | **Semantic Vector Search (Tasks):** Searches non-decision task titles, bodies, tags, and notes by natural-language meaning, returning ranked results with `similarityScore` and context-aware `matchedPreview`. |
 | `watr_list_decisions` | `project?`, `status?`, `tag?`, `page?`, `pageSize?` | Lists architectural decision records (`TaskType = "Decision"`). Filter by `status` (`Completed`, `Obsolete`) or `tag`. |
@@ -141,10 +142,15 @@ If the MCP server is unavailable in your environment, invoke the `watr` CLI dire
 # Check authentication and active workspace project
 watr status
 
+# Organization management
+watr org list --json
+watr org select "<ORG_NAME_OR_ID>"
+
 # Project management (Task and Decision are always included; optionally specify custom Task sub-types)
-watr project list
-watr project create "<NAME>" --description "<TEXT>" --task-types "Epic,Bug"
-watr project set "<NAME>"
+watr project list --all-orgs
+watr project list --org "<ORG_NAME_OR_ID>"
+watr project create "<NAME>" --org "<ORG_NAME_OR_ID>" --description "<TEXT>" --task-types "Epic,Bug"
+watr project set "<NAME>" --org "<ORG_NAME_OR_ID>"
 
 # List & semantic search (filter by --type Decision or --tag <tag>, use --json for structured parsing)
 watr list --status Open --json

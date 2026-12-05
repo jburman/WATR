@@ -8,10 +8,12 @@ namespace WATR.Cli.Commands;
 public class ProjectCreateCommand : AsyncCommand<ProjectCreateCommand.Settings>
 {
     private readonly ApiClient _api;
+    private readonly ProjectContextHelper _projectContext;
 
-    public ProjectCreateCommand(ApiClient api)
+    public ProjectCreateCommand(ApiClient api, ProjectContextHelper projectContext)
     {
         _api = api;
+        _projectContext = projectContext;
     }
 
     public class Settings : CommandSettings
@@ -24,6 +26,9 @@ public class ProjectCreateCommand : AsyncCommand<ProjectCreateCommand.Settings>
 
         [CommandOption("--task-types <TYPES>")]
         public string? TaskTypes { get; set; }
+
+        [CommandOption("-o|--org <ORG>")]
+        public string? Organization { get; set; }
     }
 
     public override async Task<int> ExecuteAsync(CommandContext context, Settings settings, CancellationToken cancellationToken)
@@ -33,12 +38,23 @@ public class ProjectCreateCommand : AsyncCommand<ProjectCreateCommand.Settings>
             var request = new CreateProjectRequest
             {
                 Name = settings.Name,
-                Description = settings.Description
+                Description = settings.Description,
+                TaskTypes = string.IsNullOrWhiteSpace(settings.TaskTypes)
+                    ? new List<string>()
+                    : settings.TaskTypes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
             };
 
-            var project = await _api.PostAsync<ProjectDto>("api/v1/projects", request);
+            var path = "api/v1/projects";
+            if (!string.IsNullOrWhiteSpace(settings.Organization))
+            {
+                var org = await _projectContext.ResolveOrganizationAsync(settings.Organization);
+                path += $"?organizationId={org.Id}";
+            }
 
-            AnsiConsole.MarkupLine($"[green]✅ Created project '{project.Name}' (ID: {project.Id})[/]");
+            var project = await _api.PostAsync<ProjectDto>(path, request);
+
+            var orgNote = string.IsNullOrWhiteSpace(project.OrganizationName) ? string.Empty : $", org: {project.OrganizationName}";
+            AnsiConsole.MarkupLine($"[green]✅ Created project '{project.Name}' (ID: {project.Id}{orgNote})[/]");
             return 0;
         }
         catch (Exception ex)

@@ -65,7 +65,14 @@ static async Task<int> CreateAndRunApp(ITypeRegistrar registrar, string[] args)
         
                 project.AddCommand<ProjectCreateCommand>("create");
         
-            });    });
+            });
+
+            config.AddBranch("org", org =>
+            {
+                org.AddCommand<OrgListCommand>("list");
+                org.AddCommand<OrgSelectCommand>("select");
+            });
+    });
 
     return await app.RunAsync(args);
 }

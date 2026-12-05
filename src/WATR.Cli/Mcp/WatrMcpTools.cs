@@ -39,7 +39,9 @@ public class WatrMcpTools
                 UserEmail = user.Email,
                 LocalProject = localSettings?.ProjectName,
                 DefaultProject = config.DefaultProject,
-                ActiveProject = resolvedProject
+                ActiveProject = resolvedProject,
+                ActiveOrganization = localSettings?.OrganizationName,
+                ActiveOrganizationId = localSettings?.OrganizationId
             };
         }
         catch (McpException)
@@ -52,9 +54,30 @@ public class WatrMcpTools
         }
     }
 
+    [McpServerTool(Name = "watr_list_organizations", ReadOnly = true)]
+    [Description("List all organizations the authenticated user belongs to (used to scope or disambiguate projects across organizations).")]
+    public async Task<List<OrganizationDto>> ListOrganizationsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await _projectContext.ListOrganizationsAsync();
+        }
+        catch (McpException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new McpException($"Failed to list organizations: {ex.Message}", ex);
+        }
+    }
+
     [McpServerTool(Name = "watr_list_projects", ReadOnly = true)]
-    [Description("List all projects accessible to the authenticated user.")]
+    [Description("List projects accessible to the authenticated user. Optionally filter to a specific organization or list across all organizations.")]
     public async Task<List<ProjectDto>> ListProjectsAsync(
+        [Description("Optional organization name or ID to list projects from (defaults to active organization)")] string? organization = null,
+        [Description("If true and no organization is specified, list projects across all organizations the user belongs to (default: false)")] bool allOrganizations = false,
         [Description("Page number (default: 1)")] int page = 1,
         [Description("Page size (default: 50)")] int pageSize = 50,
         CancellationToken cancellationToken = default)
@@ -62,6 +85,15 @@ public class WatrMcpTools
         try
         {
             var path = $"api/v1/projects?page={page}&pageSize={pageSize}";
+            if (!string.IsNullOrWhiteSpace(organization))
+            {
+                var org = await _projectContext.ResolveOrganizationAsync(organization);
+                path += $"&organizationId={org.Id}";
+            }
+            else if (allOrganizations)
+            {
+                path += "&allOrganizations=true";
+            }
             var response = await _api.GetAsync<PaginatedResponse<ProjectDto>>(path);
             return response.Items;
         }
@@ -78,9 +110,10 @@ public class WatrMcpTools
     [McpServerTool(Name = "watr_create_project", ReadOnly = false, Destructive = false)]
     [Description("Create a new project in WATR (always includes 'Task' and 'Decision' types, plus optional custom Task sub-types) and link it to the current workspace.")]
     public async Task<ProjectDto> CreateProjectAsync(
-        [Description("Unique project name")] string name,
+        [Description("Unique project name (unique within the target organization or personal workspace)")] string name,
         [Description("Optional project description")] string? description = null,
         [Description("Optional comma-separated custom Task sub-types (e.g. 'Epic,Bug'). 'Task' and 'Decision' are always included.")] string? taskTypes = null,
+        [Description("Optional organization name or ID to create the project in (defaults to active organization)")] string? organization = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -96,11 +129,14 @@ public class WatrMcpTools
                 Description = description ?? string.Empty,
                 TaskTypes = ParseTags(taskTypes) ?? new List<string>()
             };
-            var created = await _api.PostAsync<ProjectDto>("api/v1/projects", request);
-
-            var localSettings = _config.GetLocalSettings() ?? new LocalProjectSettings();
-            localSettings.ProjectName = created.Name;
-            _config.SaveLocalSettings(localSettings);
+            var path = "api/v1/projects";
+            if (!string.IsNullOrWhiteSpace(organization))
+            {
+                var org = await _projectContext.ResolveOrganizationAsync(organization);
+                path += $"?organizationId={org.Id}";
+            }
+            var created = await _api.PostAsync<ProjectDto>(path, request);
+            _projectContext.SaveWorkspaceProject(created);
 
             return created;
         }
@@ -121,11 +157,12 @@ public class WatrMcpTools
         [Description("Optional updated project description")] string? description = null,
         [Description("Optional new project name")] string? newName = null,
         [Description("Project name to update (defaults to active project if omitted)")] string? project = null,
+        [Description("Optional organization name or ID to disambiguate if multiple organizations share the project name")] string? organization = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var projectDto = await ResolveProjectDtoAsync(project, cancellationToken);
+            var projectDto = await ResolveProjectDtoAsync(project, organization, cancellationToken);
             var updatedTypes = !string.IsNullOrWhiteSpace(taskTypes)
                 ? ParseTags(taskTypes)!
                 : projectDto.TaskTypes;
@@ -150,9 +187,10 @@ public class WatrMcpTools
     }
 
     [McpServerTool(Name = "watr_set_project", ReadOnly = false, Destructive = false)]
-    [Description("Set or link the active project context for the current workspace directory (.watr/settings.json).")]
+    [Description("Set or link the active project (and its organization) for the current workspace directory (.watr/settings.json).")]
     public async Task<string> SetProjectAsync(
         [Description("Project name to bind to current workspace")] string project,
+        [Description("Optional organization name or ID to disambiguate when multiple organizations have a project with the same name")] string? organization = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(project))
@@ -162,18 +200,16 @@ public class WatrMcpTools
 
         try
         {
-            var projects = await _api.GetAsync<PaginatedResponse<ProjectDto>>("api/v1/projects");
-            var target = projects.Items.FirstOrDefault(p => p.Name.Equals(project, StringComparison.OrdinalIgnoreCase));
-            if (target == null)
-            {
-                throw new McpException($"Project '{project}' was not found on server.");
-            }
+            var target = await _projectContext.ResolveProjectDtoAsync(
+                project,
+                organization,
+                searchAllOrgsIfUnspecified: string.IsNullOrWhiteSpace(organization),
+                cancellationToken: cancellationToken);
 
-            var localSettings = _config.GetLocalSettings() ?? new LocalProjectSettings();
-            localSettings.ProjectName = target.Name;
-            _config.SaveLocalSettings(localSettings);
+            _projectContext.SaveWorkspaceProject(target);
 
-            return $"Workspace successfully linked to project '{target.Name}'.";
+            var orgNote = string.IsNullOrWhiteSpace(target.OrganizationName) ? string.Empty : $" (organization: '{target.OrganizationName}')";
+            return $"Workspace successfully linked to project '{target.Name}'{orgNote}.";
         }
         catch (McpException)
         {
@@ -770,16 +806,23 @@ public class WatrMcpTools
         }
     }
 
-    private async Task<ProjectDto> ResolveProjectDtoAsync(string? explicitProjectName, CancellationToken cancellationToken)
+    private Task<ProjectDto> ResolveProjectDtoAsync(string? explicitProjectName, CancellationToken cancellationToken) =>
+        ResolveProjectDtoAsync(explicitProjectName, explicitOrganization: null, cancellationToken);
+
+    private async Task<ProjectDto> ResolveProjectDtoAsync(string? explicitProjectName, string? explicitOrganization, CancellationToken cancellationToken)
     {
-        var projectName = await _projectContext.ResolveProjectAsync(explicitProjectName, cancellationToken);
-        var projects = await _api.GetAsync<PaginatedResponse<ProjectDto>>("api/v1/projects");
-        var project = projects.Items.FirstOrDefault(p => p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase));
-        if (project == null)
+        try
         {
-            throw new McpException($"Project '{projectName}' was not found on server.");
+            return await _projectContext.ResolveProjectDtoAsync(
+                explicitProjectName,
+                explicitOrganization,
+                searchAllOrgsIfUnspecified: !string.IsNullOrWhiteSpace(explicitProjectName) && string.IsNullOrWhiteSpace(explicitOrganization),
+                cancellationToken: cancellationToken);
         }
-        return project;
+        catch (InvalidOperationException ex)
+        {
+            throw new McpException(ex.Message, ex);
+        }
     }
 
     private async Task<Guid> ResolveTaskIdAsync(string idOrHandle, string? explicitProjectName, CancellationToken cancellationToken)
